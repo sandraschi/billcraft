@@ -456,7 +456,7 @@ fn run_mcp_server(service: BillService) -> Result<(), Box<dyn std::error::Error>
                     "jsonrpc": "2.0",
                     "id": id,
                     "result": {
-                        "protocolVersion": "2024-11-05",
+                        "protocolVersion": "2026-07-28",
                         "serverInfo": { "name": "billcraft-mcp", "version": "0.1.0" },
                         "capabilities": { "tools": {} }
                     }
