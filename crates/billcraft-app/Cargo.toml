@@ -7,6 +7,10 @@ authors.workspace = true
 repository.workspace = true
 description = "Native egui desktop application for BillCraft"
 
+[lib]
+name = "billcraft_app"
+path = "src/lib.rs"
+
 [[bin]]
 name = "billcraft-app"
 path = "src/main.rs"
