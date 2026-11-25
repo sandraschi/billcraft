@@ -31,6 +31,20 @@ pub fn default_db() -> PathBuf {
     resolve_db(None)
 }
 
+/// Seed the Northwind Traders demo dataset into `path` if the database has no
+/// invoices yet. Safe to call repeatedly (idempotent).
+pub fn seed_demo_at(path: &std::path::Path) -> Result<usize, String> {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let store = BillStore::open(path).map_err(|e| e.to_string())?;
+    let existing = store.list_invoices(None).map_err(|e| e.to_string())?;
+    if !existing.is_empty() {
+        return Ok(0);
+    }
+    store.seed_northwind_demo().map_err(|e| e.to_string())
+}
+
 fn resolve_bus() -> Option<Bus> {
     if let Ok(dir) = std::env::var("CRAFT_BUS_DIR") {
         return Some(Bus::new(PathBuf::from(dir)));
@@ -614,14 +628,14 @@ impl BillCraftApp {
 
     fn paint_create(&mut self, ui: &mut egui::Ui) {
         ui.heading(bookend::t(self.lang_de, "Neue Rechnung", "New invoice"));
-        ui.horizontal(|ui| {
-            labeled(ui, "Number", &mut self.draft_number, 110.0);
-            labeled(ui, "Customer", &mut self.draft_name, 160.0);
-            labeled(ui, "Email", &mut self.draft_email, 180.0);
+        ui.horizontal_wrapped(|ui| {
+            labeled(ui, "Number", &mut self.draft_number, 100.0);
+            labeled(ui, "Customer", &mut self.draft_name, 140.0);
+            labeled(ui, "Email", &mut self.draft_email, 160.0);
         });
-        ui.horizontal(|ui| {
-            labeled(ui, "IBAN", &mut self.draft_iban, 220.0);
-            labeled(ui, "BIC", &mut self.draft_bic, 110.0);
+        ui.horizontal_wrapped(|ui| {
+            labeled(ui, "IBAN", &mut self.draft_iban, 190.0);
+            labeled(ui, "BIC", &mut self.draft_bic, 100.0);
             if ui.button("Create invoice").clicked() {
                 self.create_invoice();
             }
@@ -982,17 +996,14 @@ impl BillApp {
             );
         });
         ui.separator();
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.set_min_width(540.0);
+        ui.columns(2, |cols| {
+            cols[0].vertical(|ui| {
                 self.paint_create(ui);
                 ui.add_space(6.0);
                 self.paint_list(ui);
                 self.paint_subscriptions(ui);
             });
-            ui.separator();
-            ui.vertical(|ui| {
-                ui.set_min_width(480.0);
+            cols[1].vertical(|ui| {
                 self.paint_detail(ui);
                 ui.add_space(6.0);
                 self.paint_company(ui);
