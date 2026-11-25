@@ -88,6 +88,37 @@ impl BillService {
         Ok(updated)
     }
 
+    /// Retention state of one invoice: retain-until date, hold flag, lock.
+    pub fn retention_status(&self, id: &str) -> Result<BillRetentionStatus, BillCoreError> {
+        Ok(self.store.retention_status(id)?)
+    }
+
+    pub fn set_legal_hold(
+        &self,
+        id: &str,
+        actor: &str,
+        reason: &str,
+    ) -> Result<BillRetentionStatus, BillCoreError> {
+        Ok(self.store.set_legal_hold(id, actor, reason)?)
+    }
+
+    pub fn release_legal_hold(
+        &self,
+        id: &str,
+        actor: &str,
+        reason: &str,
+    ) -> Result<BillRetentionStatus, BillCoreError> {
+        Ok(self.store.release_legal_hold(id, actor, reason)?)
+    }
+
+    pub fn retention_profile(&self) -> Result<String, BillCoreError> {
+        Ok(self.store.company_country()?.as_str().to_string())
+    }
+
+    pub fn set_retention_profile(&self, code: &str) -> Result<String, BillCoreError> {
+        Ok(self.store.set_company_country(code)?.as_str().to_string())
+    }
+
     pub fn flag_overdue(&self, id: &str) -> Result<Invoice, BillCoreError> {
         self.store.update_status(id, InvoiceStatus::Overdue)?;
         let updated = self.store.get_invoice(id)?;

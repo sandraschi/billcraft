@@ -115,6 +115,9 @@ pub struct BillCraftApp {
     sub_plan: String,
     sub_months: String,
     sub_price: String,
+    hold_actor: String,
+    hold_reason: String,
+    holding: bool,
 }
 
 type BillApp = BillCraftApp;
@@ -203,6 +206,9 @@ impl BillCraftApp {
             sub_plan: String::new(),
             sub_months: "1".into(),
             sub_price: String::new(),
+            hold_actor: String::new(),
+            hold_reason: String::new(),
+            holding: false,
         };
         app.refresh();
         app
@@ -228,7 +234,10 @@ impl BillCraftApp {
                     bookend::t(self.lang_de, "Eingang abholen", "Drain inbox"),
                     "app.drain",
                 ),
-                Item::action(bookend::t(self.lang_de, "Aktualisieren", "Refresh"), "app.refresh"),
+                Item::action(
+                    bookend::t(self.lang_de, "Aktualisieren", "Refresh"),
+                    "app.refresh",
+                ),
             ],
             view: Vec::new(),
             middle: Vec::new(),
@@ -645,7 +654,11 @@ impl BillCraftApp {
                         for inv in &self.invoices {
                             ui.label(&inv.id);
                             ui.label(&inv.customer_name);
-                            ui.label(inv.status.as_str());
+                            let mut status = inv.status.as_str().to_string();
+                            if inv.legal_hold {
+                                status.push_str(if self.lang_de { " [Sperre]" } else { " [hold]" });
+                            }
+                            ui.label(status);
                             ui.label(inv.due_date.to_string());
                             ui.label(Money::from_cents(inv.gross_cents).format_eur());
                             if ui.button("Open").clicked() {
@@ -685,6 +698,77 @@ impl BillCraftApp {
         ));
         if let Some(note) = &inv.notes {
             ui.label(note);
+        }
+        match inv.retention_until {
+            Some(until) => {
+                ui.label(format!(
+                    "{} {until}",
+                    bookend::t(self.lang_de, "Aufbewahrung bis", "Retained until")
+                ));
+            }
+            None => {
+                ui.label(bookend::t(
+                    self.lang_de,
+                    "Entwurf, noch kein Beleg",
+                    "Draft, not yet a record",
+                ));
+            }
+        }
+        if inv.legal_hold {
+            ui.label(bookend::t(
+                self.lang_de,
+                "Löschsperre aktiv",
+                "Legal hold active",
+            ));
+        }
+        if ui
+            .button(if inv.legal_hold {
+                bookend::t(self.lang_de, "Freigeben...", "Release...")
+            } else {
+                bookend::t(self.lang_de, "Sperren...", "Hold...")
+            })
+            .clicked()
+        {
+            self.holding = !self.holding;
+        }
+        if self.holding {
+            ui.horizontal(|ui| {
+                labeled(ui, "Actor", &mut self.hold_actor, 120.0);
+                labeled(ui, "Reason", &mut self.hold_reason, 160.0);
+                let ready =
+                    !self.hold_actor.trim().is_empty() && !self.hold_reason.trim().is_empty();
+                if ui
+                    .add_enabled(
+                        ready,
+                        egui::Button::new(if inv.legal_hold {
+                            bookend::t(self.lang_de, "Freigeben", "Release")
+                        } else {
+                            bookend::t(self.lang_de, "Sperren", "Hold")
+                        }),
+                    )
+                    .clicked()
+                {
+                    let result = if inv.legal_hold {
+                        self.service.release_legal_hold(
+                            &id,
+                            self.hold_actor.trim(),
+                            self.hold_reason.trim(),
+                        )
+                    } else {
+                        self.service.set_legal_hold(
+                            &id,
+                            self.hold_actor.trim(),
+                            self.hold_reason.trim(),
+                        )
+                    };
+                    self.notice = match result {
+                        Ok(_) => format!("{id} updated."),
+                        Err(e) => e.to_string(),
+                    };
+                    self.holding = false;
+                    self.refresh();
+                }
+            });
         }
         ui.separator();
         ui.label(RichText::new("Lines").strong());

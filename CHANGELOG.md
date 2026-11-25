@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased] - 2026-11-13
 
+### Added
+- Retention lock (Ticket 1, GoBD/BAO): invoices carry `retention_until` (DE 8y, AT 7y with 22y real-estate flag, UK 6y, US 3y via `company_country`, default AT) plus `legal_hold`; additive migration with backfill for issued invoices; `update_status` stamps retention once at issue; `purge_check` reports `RETENTION_LOCKED`; new CLI `retention` verbs, MCP tools `bill_retention_status/hold/release/profile`, invoice list `[Sperre]`/`[hold]` marker with detail retention line and hold/release dialog.
+- Drafts stay retention-free until they are issued (retention starts at issue, not at draft).
+
 ### Changed
 - `export_xrechnung` writes the seller, buyer, payment account, tax breakdown, and lines required by XRechnung 3.0.2. The store test runs KoSIT Validator 1.6.3. The fixture was accepted. Missing party data is an error.
 - The window has File, Edit, View, Window, and Help. Help opens the five standard dialogs. `--smoke` checks the menu.

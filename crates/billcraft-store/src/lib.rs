@@ -2,7 +2,7 @@
 #![deny(clippy::expect_used)]
 #![deny(clippy::panic)]
 
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -18,8 +18,62 @@ pub enum BillStoreError {
     NotFound(String),
     #[error("Invalid status transition: {0}")]
     InvalidStatus(String),
+    #[error("RETENTION_LOCKED until {until}: {reason}")]
+    RetentionLocked { until: String, reason: String },
     #[error("Validation error: {0}")]
     Validation(String),
+}
+
+/// Retention country profile. Invoices are Belege: DE 8y, AT 7y
+/// (22y for real-estate invoices), UK 6y, US 3y baseline.
+/// Stored in `meta.company_country`, default AT.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetentionProfile {
+    DE,
+    AT,
+    UK,
+    US,
+}
+
+impl RetentionProfile {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RetentionProfile::DE => "DE",
+            RetentionProfile::AT => "AT",
+            RetentionProfile::UK => "UK",
+            RetentionProfile::US => "US",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Self, BillStoreError> {
+        match s.trim().to_ascii_uppercase().as_str() {
+            "DE" => Ok(RetentionProfile::DE),
+            "AT" => Ok(RetentionProfile::AT),
+            "UK" | "GB" => Ok(RetentionProfile::UK),
+            "US" => Ok(RetentionProfile::US),
+            other => Err(BillStoreError::Validation(format!(
+                "unknown retention profile {other:?} (DE AT UK US)"
+            ))),
+        }
+    }
+
+    /// End-of-year retention date: 31.12 of (issue year + years).
+    pub fn retention_until(
+        self,
+        issue_date: NaiveDate,
+        real_estate: bool,
+    ) -> Result<NaiveDate, BillStoreError> {
+        let years: i32 = match (self, real_estate) {
+            (RetentionProfile::DE, _) => 8,
+            (RetentionProfile::AT, true) => 22,
+            (RetentionProfile::AT, false) => 7,
+            (RetentionProfile::UK, _) => 6,
+            (RetentionProfile::US, _) => 3,
+        };
+        NaiveDate::from_ymd_opt(issue_date.year() + years, 12, 31).ok_or_else(|| {
+            BillStoreError::Validation(format!("retention year out of range for {issue_date}"))
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,6 +139,24 @@ pub struct Invoice {
     pub gross_cents: i64,
     pub notes: Option<String>,
     pub created_at: DateTime<Utc>,
+    pub retention_until: Option<NaiveDate>,
+    pub legal_hold: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BillRetentionStatus {
+    pub invoice_id: String,
+    pub retention_until: Option<String>,
+    pub legal_hold: bool,
+    pub locked: bool,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RetentionSummary {
+    pub locked: i64,
+    pub legal_holds: i64,
+    pub expired_not_deleted: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -200,14 +272,83 @@ impl BillStore {
                 amount_cents INTEGER NOT NULL,
                 next_billing_date TEXT NOT NULL,
                 status TEXT NOT NULL
-            );",
+            );
+            CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS retention_events (
+                id INTEGER PRIMARY KEY,
+                ts TEXT NOT NULL,
+                actor TEXT NOT NULL,
+                event TEXT NOT NULL,
+                invoice_id TEXT REFERENCES invoices(id),
+                reason TEXT NOT NULL
+            );
+            CREATE TRIGGER IF NOT EXISTS retention_events_immutable_u BEFORE UPDATE ON retention_events
+            BEGIN SELECT RAISE(ABORT, 'retention events are append-only'); END;
+            CREATE TRIGGER IF NOT EXISTS retention_events_immutable_d BEFORE DELETE ON retention_events
+            BEGIN SELECT RAISE(ABORT, 'retention events are append-only'); END;",
         )?;
-        self.ensure_column("xrechnung_party", "peppol_scheme")?;
-        self.ensure_column("xrechnung_party", "peppol_id")?;
+        self.ensure_column("invoices", "retention_until", "TEXT")?;
+        self.ensure_column("invoices", "legal_hold", "INTEGER NOT NULL DEFAULT 0")?;
+        self.ensure_column("xrechnung_party", "peppol_scheme", "TEXT")?;
+        self.ensure_column("xrechnung_party", "peppol_id", "TEXT")?;
+        self.backfill_retention()?;
         Ok(())
     }
 
-    fn ensure_column(&self, table: &str, column: &str) -> Result<(), BillStoreError> {
+    /// Stamp retention dates on already-issued invoices that predate the
+    /// retention columns. Drafts stay NULL until they are issued.
+    fn backfill_retention(&self) -> Result<(), BillStoreError> {
+        let profile = self.company_country()?;
+        let mut stmt = self.conn.prepare(
+            "SELECT id, issue_date FROM invoices WHERE status <> 'draft' AND retention_until IS NULL",
+        )?;
+        let rows: Vec<(String, String)> = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        for (id, issue_str) in rows {
+            let issue = NaiveDate::parse_from_str(&issue_str, "%Y-%m-%d").map_err(|_| {
+                BillStoreError::Validation(format!("bad stored issue_date for {id}"))
+            })?;
+            let until = profile.retention_until(issue, false)?;
+            self.conn.execute(
+                "UPDATE invoices SET retention_until = ?1 WHERE id = ?2",
+                params![until.to_string(), id],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Retention country profile (default AT).
+    pub fn company_country(&self) -> Result<RetentionProfile, BillStoreError> {
+        let v: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'company_country'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match v.as_deref() {
+            None => Ok(RetentionProfile::AT),
+            Some(s) => RetentionProfile::parse(s),
+        }
+    }
+
+    pub fn set_company_country(&self, code: &str) -> Result<RetentionProfile, BillStoreError> {
+        let p = RetentionProfile::parse(code)?;
+        self.conn.execute(
+            "INSERT INTO meta (key, value) VALUES ('company_country', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![p.as_str()],
+        )?;
+        Ok(p)
+    }
+
+    fn ensure_column(
+        &self,
+        table: &str,
+        column: &str,
+        sql_type: &str,
+    ) -> Result<(), BillStoreError> {
         let pragma = format!("PRAGMA table_info({table})");
         let mut stmt = self.conn.prepare(&pragma)?;
         let mut rows = stmt.query([])?;
@@ -217,7 +358,7 @@ impl BillStore {
                 return Ok(());
             }
         }
-        let sql = format!("ALTER TABLE {table} ADD COLUMN {column} TEXT");
+        let sql = format!("ALTER TABLE {table} ADD COLUMN {column} {sql_type}");
         self.conn.execute(&sql, [])?;
         Ok(())
     }
@@ -254,6 +395,8 @@ impl BillStore {
             gross_cents: 0,
             notes: notes.map(|s| s.to_string()),
             created_at: now,
+            retention_until: None,
+            legal_hold: false,
         };
 
         self.conn.execute(
@@ -357,7 +500,7 @@ impl BillStore {
         let mut stmt = self.conn.prepare(
             "SELECT id, customer_id, customer_name, customer_email, customer_uid, customer_iban,
                     customer_bic, status, issue_date, due_date, currency, net_cents, tax_cents,
-                    gross_cents, notes, created_at
+                    gross_cents, notes, created_at, retention_until, legal_hold
              FROM invoices WHERE id = ?1",
         )?;
 
@@ -375,6 +518,11 @@ impl BillStore {
             let created_at = DateTime::parse_from_rfc3339(&created_str)
                 .map(|dt| dt.with_timezone(&Utc))
                 .unwrap_or_else(|_| Utc::now());
+            let retention_until: Option<String> = row.get(16)?;
+            let retention_until = retention_until
+                .as_deref()
+                .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok());
+            let legal_hold: i64 = row.get(17)?;
 
             Ok(Invoice {
                 id: row.get(0)?,
@@ -393,6 +541,8 @@ impl BillStore {
                 gross_cents: row.get(13)?,
                 notes: row.get(14)?,
                 created_at,
+                retention_until,
+                legal_hold: legal_hold != 0,
             })
         })
         .optional()?
@@ -405,7 +555,7 @@ impl BillStore {
     ) -> Result<Vec<Invoice>, BillStoreError> {
         let mut sql = "SELECT id, customer_id, customer_name, customer_email, customer_uid, customer_iban,
                               customer_bic, status, issue_date, due_date, currency, net_cents, tax_cents,
-                              gross_cents, notes, created_at
+                              gross_cents, notes, created_at, retention_until, legal_hold
                        FROM invoices".to_string();
         if status.is_some() {
             sql.push_str(" WHERE status = ?1");
@@ -442,6 +592,11 @@ impl BillStore {
         let created_at = DateTime::parse_from_rfc3339(&created_str)
             .map(|dt| dt.with_timezone(&Utc))
             .unwrap_or_else(|_| Utc::now());
+        let retention_until: Option<String> = row.get(16)?;
+        let retention_until = retention_until
+            .as_deref()
+            .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok());
+        let legal_hold: i64 = row.get(17)?;
 
         Ok(Invoice {
             id: row.get(0)?,
@@ -460,10 +615,13 @@ impl BillStore {
             gross_cents: row.get(13)?,
             notes: row.get(14)?,
             created_at,
+            retention_until,
+            legal_hold: legal_hold != 0,
         })
     }
 
     pub fn update_status(&self, id: &str, new_status: InvoiceStatus) -> Result<(), BillStoreError> {
+        let current = self.get_invoice(id)?;
         let rows = self.conn.execute(
             "UPDATE invoices SET status = ?1 WHERE id = ?2",
             params![new_status.as_str(), id],
@@ -471,7 +629,162 @@ impl BillStore {
         if rows == 0 {
             return Err(BillStoreError::NotFound(id.to_string()));
         }
+        // Issuing turns a draft into a Beleg: stamp the retention date once.
+        if current.status != InvoiceStatus::Issued
+            && new_status == InvoiceStatus::Issued
+            && current.retention_until.is_none()
+        {
+            let until = self
+                .company_country()?
+                .retention_until(current.issue_date, false)?;
+            self.conn.execute(
+                "UPDATE invoices SET retention_until = ?1 WHERE id = ?2",
+                params![until.to_string(), id],
+            )?;
+        }
         Ok(())
+    }
+
+    // ---------- retention (GoBD/BAO) ----------
+
+    fn check_actor_reason(actor: &str, reason: &str) -> Result<(), BillStoreError> {
+        if actor.trim().is_empty() {
+            return Err(BillStoreError::Validation("actor is empty".into()));
+        }
+        if actor.chars().count() > 120 {
+            return Err(BillStoreError::Validation(
+                "actor longer than 120 characters".into(),
+            ));
+        }
+        if reason.trim().is_empty() {
+            return Err(BillStoreError::Validation("reason is empty".into()));
+        }
+        if reason.chars().count() > 500 {
+            return Err(BillStoreError::Validation(
+                "reason longer than 500 characters".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn log_retention(
+        &self,
+        actor: &str,
+        event: &str,
+        invoice_id: Option<&str>,
+        reason: &str,
+    ) -> Result<(), BillStoreError> {
+        self.conn.execute(
+            "INSERT INTO retention_events (ts, actor, event, invoice_id, reason) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                Utc::now().to_rfc3339(),
+                actor.trim(),
+                event,
+                invoice_id,
+                reason.trim()
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_legal_hold(
+        &self,
+        id: &str,
+        actor: &str,
+        reason: &str,
+    ) -> Result<BillRetentionStatus, BillStoreError> {
+        Self::check_actor_reason(actor, reason)?;
+        self.get_invoice(id)?;
+        self.conn.execute(
+            "UPDATE invoices SET legal_hold = 1 WHERE id = ?1",
+            params![id],
+        )?;
+        self.log_retention(actor, "hold", Some(id), reason)?;
+        self.retention_status(id)
+    }
+
+    pub fn release_legal_hold(
+        &self,
+        id: &str,
+        actor: &str,
+        reason: &str,
+    ) -> Result<BillRetentionStatus, BillStoreError> {
+        Self::check_actor_reason(actor, reason)?;
+        self.get_invoice(id)?;
+        self.conn.execute(
+            "UPDATE invoices SET legal_hold = 0 WHERE id = ?1",
+            params![id],
+        )?;
+        self.log_retention(actor, "release", Some(id), reason)?;
+        self.retention_status(id)
+    }
+
+    pub fn retention_status(&self, id: &str) -> Result<BillRetentionStatus, BillStoreError> {
+        let inv = self.get_invoice(id)?;
+        Ok(Self::status_of(&inv))
+    }
+
+    fn status_of(inv: &Invoice) -> BillRetentionStatus {
+        let today = Utc::now().date_naive();
+        let (locked, reason) = match inv.retention_until {
+            None => (
+                false,
+                "draft, not yet a Beleg; retention starts at issue".to_string(),
+            ),
+            Some(until) if inv.legal_hold => {
+                (true, format!("legal hold active; locked until {until}"))
+            }
+            Some(until) if today <= until => (true, format!("retention runs until {until}")),
+            Some(_) => (
+                false,
+                "retention expired; invoice is kept for the audit trail".to_string(),
+            ),
+        };
+        BillRetentionStatus {
+            invoice_id: inv.id.clone(),
+            retention_until: inv.retention_until.map(|d| d.to_string()),
+            legal_hold: inv.legal_hold,
+            locked,
+            reason,
+        }
+    }
+
+    /// Refuse any deletion while retention runs or a hold is set.
+    /// Drafts (no retention date yet) are deletable; issued invoices are
+    /// kept for the audit trail even after expiry.
+    pub fn purge_check(&self, id: &str) -> Result<BillRetentionStatus, BillStoreError> {
+        let st = self.retention_status(id)?;
+        if st.locked {
+            let until = st.retention_until.clone().unwrap_or_default();
+            return Err(BillStoreError::RetentionLocked {
+                until,
+                reason: format!("invoice {id} is locked: {}", st.reason),
+            });
+        }
+        Ok(st)
+    }
+
+    pub fn retention_summary(&self) -> Result<RetentionSummary, BillStoreError> {
+        let locked: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM invoices WHERE legal_hold = 1 OR (retention_until IS NOT NULL AND date('now') <= retention_until)",
+            [],
+            |r| r.get(0),
+        )?;
+        let holds: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM invoices WHERE legal_hold = 1",
+            [],
+            |r| r.get(0),
+        )?;
+        let expired: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM invoices WHERE legal_hold = 0 AND retention_until IS NOT NULL AND retention_until < date('now')",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(RetentionSummary {
+            locked,
+            legal_holds: holds,
+            expired_not_deleted: expired,
+        })
     }
 
     pub fn get_items(&self, invoice_id: &str) -> Result<Vec<InvoiceItem>, BillStoreError> {
@@ -1733,6 +2046,158 @@ mod tests {
             .map_err(|e| e.to_string())?;
         if store.peppol_prepare("INV-P").is_ok() {
             return Err("missing participant id should fail".into());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn retention_stamped_on_issue_and_profile_matrix() -> Result<(), String> {
+        let store = BillStore::open_in_memory().map_err(|e| e.to_string())?;
+        store
+            .create_invoice(
+                "INV-R1",
+                "buyer",
+                "Buyer GmbH",
+                "buyer@example.test",
+                None,
+                None,
+                None,
+                NaiveDate::from_ymd_opt(2026, 11, 1).ok_or("date")?,
+                NaiveDate::from_ymd_opt(2026, 11, 15).ok_or("date")?,
+                None,
+            )
+            .map_err(|e| e.to_string())?;
+        store
+            .add_item("INV-R1", "Work", 1.0, 10000, 0.20)
+            .map_err(|e| e.to_string())?;
+        // Drafts are not Belege yet: no retention date, purgeable.
+        let draft = store.get_invoice("INV-R1").map_err(|e| e.to_string())?;
+        if draft.retention_until.is_some() || draft.legal_hold {
+            return Err("draft should carry no retention".into());
+        }
+        let st = store.purge_check("INV-R1").map_err(|e| e.to_string())?;
+        if st.locked {
+            return Err("draft should not be locked".into());
+        }
+        // Default profile is AT (7y).
+        if store.company_country().map_err(|e| e.to_string())? != RetentionProfile::AT {
+            return Err("default profile should be AT".into());
+        }
+        store.set_company_country("DE").map_err(|e| e.to_string())?;
+        store
+            .update_status("INV-R1", InvoiceStatus::Issued)
+            .map_err(|e| e.to_string())?;
+        let issued = store.get_invoice("INV-R1").map_err(|e| e.to_string())?;
+        if issued.retention_until != NaiveDate::from_ymd_opt(2034, 12, 31) {
+            return Err(format!(
+                "DE retention should run to 2034-12-31, got {:?}",
+                issued.retention_until
+            ));
+        }
+        match store.purge_check("INV-R1") {
+            Err(BillStoreError::RetentionLocked { until, .. }) if until == "2034-12-31" => {}
+            other => return Err(format!("expected RETENTION_LOCKED, got {other:?}")),
+        }
+        // Profile matrix on a fixed issue date.
+        let d = NaiveDate::from_ymd_opt(2026, 1, 15).ok_or("date")?;
+        let end = |p: RetentionProfile, re: bool| {
+            p.retention_until(d, re)
+                .map_err(|e| e.to_string())
+                .map(|x| x.to_string())
+        };
+        if end(RetentionProfile::DE, false)? != "2034-12-31" {
+            return Err("DE should be 8y".into());
+        }
+        if end(RetentionProfile::AT, false)? != "2033-12-31" {
+            return Err("AT should be 7y".into());
+        }
+        if end(RetentionProfile::AT, true)? != "2048-12-31" {
+            return Err("AT real estate should be 22y".into());
+        }
+        if end(RetentionProfile::UK, false)? != "2032-12-31" {
+            return Err("UK should be 6y".into());
+        }
+        if end(RetentionProfile::US, false)? != "2029-12-31" {
+            return Err("US should be 3y".into());
+        }
+        if RetentionProfile::parse("XX").is_ok() {
+            return Err("unknown profile should fail".into());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn retention_hold_blocks_and_release_restores_schedule() -> Result<(), String> {
+        let store = BillStore::open_in_memory().map_err(|e| e.to_string())?;
+        store
+            .create_invoice(
+                "INV-R2",
+                "buyer",
+                "Buyer GmbH",
+                "buyer@example.test",
+                None,
+                None,
+                None,
+                NaiveDate::from_ymd_opt(2026, 11, 1).ok_or("date")?,
+                NaiveDate::from_ymd_opt(2026, 11, 15).ok_or("date")?,
+                None,
+            )
+            .map_err(|e| e.to_string())?;
+        store
+            .add_item("INV-R2", "Work", 1.0, 10000, 0.20)
+            .map_err(|e| e.to_string())?;
+        store
+            .update_status("INV-R2", InvoiceStatus::Issued)
+            .map_err(|e| e.to_string())?;
+        let held = store
+            .set_legal_hold("INV-R2", "auditor", "Bp 2026")
+            .map_err(|e| e.to_string())?;
+        if !held.locked || !held.legal_hold {
+            return Err("hold should lock".into());
+        }
+        if store.purge_check("INV-R2").is_ok() {
+            return Err("purge under hold should fail".into());
+        }
+        let freed = store
+            .release_legal_hold("INV-R2", "auditor", "done")
+            .map_err(|e| e.to_string())?;
+        if freed.legal_hold {
+            return Err("release should clear the flag".into());
+        }
+        // The schedule still runs: retention to 2033-12-31 under AT.
+        if !freed.locked || freed.retention_until.as_deref() != Some("2033-12-31") {
+            return Err(format!("schedule should survive release: {freed:?}"));
+        }
+        if store.set_legal_hold("INV-R2", " ", "x").is_ok() {
+            return Err("empty actor should fail".into());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn retention_backfills_pre_column_invoices() -> Result<(), String> {
+        let path = std::env::temp_dir().join(format!("billcraft-ret-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        {
+            let conn = rusqlite::Connection::open(&path).map_err(|e| e.to_string())?;
+            conn.execute_batch(
+                "CREATE TABLE invoices (id TEXT PRIMARY KEY, customer_id TEXT NOT NULL, customer_name TEXT NOT NULL, customer_email TEXT NOT NULL, customer_uid TEXT, customer_iban TEXT, customer_bic TEXT, status TEXT NOT NULL, issue_date TEXT NOT NULL, due_date TEXT NOT NULL, currency TEXT NOT NULL, net_cents INTEGER NOT NULL, tax_cents INTEGER NOT NULL, gross_cents INTEGER NOT NULL, notes TEXT, created_at TEXT NOT NULL);
+                 INSERT INTO invoices (id, customer_id, customer_name, customer_email, status, issue_date, due_date, currency, net_cents, tax_cents, gross_cents, created_at) VALUES ('INV-OLD', 'c', 'Old GmbH', 'old@example.test', 'issued', '2024-05-10', '2024-05-24', 'EUR', 10000, 2000, 12000, '2024-05-10T00:00:00Z');",
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        let store = BillStore::open(&path).map_err(|e| e.to_string())?;
+        let inv = store.get_invoice("INV-OLD").map_err(|e| e.to_string())?;
+        // Backfilled under the default AT profile: 7y to end of 2031.
+        if inv.retention_until != NaiveDate::from_ymd_opt(2031, 12, 31) {
+            return Err(format!(
+                "backfill should stamp 2031-12-31, got {:?}",
+                inv.retention_until
+            ));
+        }
+        drop(store);
+        for ext in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{ext}", path.display()));
         }
         Ok(())
     }

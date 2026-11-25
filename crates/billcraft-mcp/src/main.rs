@@ -121,10 +121,42 @@ enum Commands {
     SubList,
     Stats,
     InboxDrain,
+    /// Retention lock (GoBD/BAO): status, hold, release, country profile.
+    Retention {
+        #[command(subcommand)]
+        op: RetentionOp,
+    },
     /// Fill an empty file with labelled Northwind Traders sample invoices.
     DemoSeed,
     Tools,
     Mcp,
+}
+
+#[derive(Subcommand)]
+enum RetentionOp {
+    /// Retention state of one invoice.
+    Status { id: String },
+    /// Set a deletion ban (e.g. open tax audit).
+    Hold {
+        id: String,
+        #[arg(long)]
+        actor: String,
+        #[arg(long)]
+        reason: String,
+    },
+    /// Release a deletion ban.
+    Release {
+        id: String,
+        #[arg(long)]
+        actor: String,
+        #[arg(long)]
+        reason: String,
+    },
+    /// Get or set the retention country profile (DE AT UK US).
+    Profile {
+        #[arg(long)]
+        country: Option<String>,
+    },
 }
 
 fn resolve_db(path: Option<PathBuf>) -> PathBuf {
@@ -398,6 +430,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let n = service.store().seed_northwind_demo()?;
             println!("Loaded {n} labelled Northwind Traders demo invoices.");
         }
+        Commands::Retention { op } => match op {
+            RetentionOp::Status { id } => {
+                let st = service.retention_status(&id)?;
+                println!("{}", serde_json::to_string_pretty(&st)?);
+            }
+            RetentionOp::Hold { id, actor, reason } => {
+                let st = service.set_legal_hold(&id, &actor, &reason)?;
+                println!("{}", serde_json::to_string_pretty(&st)?);
+            }
+            RetentionOp::Release { id, actor, reason } => {
+                let st = service.release_legal_hold(&id, &actor, &reason)?;
+                println!("{}", serde_json::to_string_pretty(&st)?);
+            }
+            RetentionOp::Profile { country } => {
+                let c = match country {
+                    Some(code) => service.set_retention_profile(&code)?,
+                    None => service.retention_profile()?,
+                };
+                println!("{}", json!({ "country": c }));
+            }
+        },
         Commands::Tools => {
             print_tools_catalog();
         }
@@ -425,12 +478,34 @@ fn print_tools_catalog() {
         { "name": "sepa_export", "description": "Export ISO 20022 pain.008 SEPA direct debit XML" },
         { "name": "subscription_create", "description": "Create recurring subscription" },
         { "name": "subscription_list", "description": "List active customer subscriptions" },
+        { "name": "bill_retention_status", "description": "Retention state of one invoice: retain-until date, legal hold, lock" },
+        { "name": "bill_retention_hold", "description": "Set a deletion ban on an invoice (e.g. open tax audit)" },
+        { "name": "bill_retention_release", "description": "Release a deletion ban on an invoice" },
+        { "name": "bill_retention_profile", "description": "Get or set the retention country profile (DE 8y, AT 7y, UK 6y, US 3y)" },
         { "name": "inbox_drain", "description": "Drain cross-app events from teamcraft/contractcraft" }
     ]);
     println!(
         "{}",
         serde_json::to_string_pretty(&catalog).unwrap_or_default()
     );
+}
+
+fn str_arg(req: &serde_json::Value, key: &str) -> Result<String, String> {
+    req.get("params")
+        .and_then(|p| p.get("arguments"))
+        .and_then(|a| a.get(key))
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .ok_or_else(|| format!("missing string argument {key:?}"))
+}
+
+fn opt_arg(req: &serde_json::Value, key: &str) -> Option<String> {
+    req.get("params")
+        .and_then(|p| p.get("arguments"))
+        .and_then(|a| a.get(key))
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .filter(|v| !v.trim().is_empty())
 }
 
 fn run_mcp_server(service: BillService) -> Result<(), Box<dyn std::error::Error>> {
@@ -472,7 +547,11 @@ fn run_mcp_server(service: BillService) -> Result<(), Box<dyn std::error::Error>
                         "tools": [
                             { "name": "bill_stats", "description": "Get billing totals and MRR", "inputSchema": { "type": "object" } },
                             { "name": "invoice_list", "description": "List invoices by status", "inputSchema": { "type": "object" } },
-                            { "name": "invoice_get", "description": "Get invoice details", "inputSchema": { "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"] } }
+                            { "name": "invoice_get", "description": "Get invoice details", "inputSchema": { "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"] } },
+                            { "name": "bill_retention_status", "description": "Retention state of one invoice", "inputSchema": { "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"] } },
+                            { "name": "bill_retention_hold", "description": "Set a deletion ban on an invoice", "inputSchema": { "type": "object", "properties": { "id": { "type": "string" }, "actor": { "type": "string" }, "reason": { "type": "string" } }, "required": ["id", "actor", "reason"] } },
+                            { "name": "bill_retention_release", "description": "Release a deletion ban on an invoice", "inputSchema": { "type": "object", "properties": { "id": { "type": "string" }, "actor": { "type": "string" }, "reason": { "type": "string" } }, "required": ["id", "actor", "reason"] } },
+                            { "name": "bill_retention_profile", "description": "Get or set the retention country profile (DE AT UK US)", "inputSchema": { "type": "object", "properties": { "country": { "type": "string" } } } }
                         ]
                     }
                 });
@@ -496,6 +575,41 @@ fn run_mcp_server(service: BillService) -> Result<(), Box<dyn std::error::Error>
                             .list_invoices(None)
                             .map_err(|e| e.to_string())?;
                         json!(invs)
+                    }
+                    "bill_retention_status" => {
+                        let st = service
+                            .retention_status(&str_arg(&req, "id")?)
+                            .map_err(|e| e.to_string())?;
+                        json!(st)
+                    }
+                    "bill_retention_hold" => {
+                        let st = service
+                            .set_legal_hold(
+                                &str_arg(&req, "id")?,
+                                &str_arg(&req, "actor")?,
+                                &str_arg(&req, "reason")?,
+                            )
+                            .map_err(|e| e.to_string())?;
+                        json!(st)
+                    }
+                    "bill_retention_release" => {
+                        let st = service
+                            .release_legal_hold(
+                                &str_arg(&req, "id")?,
+                                &str_arg(&req, "actor")?,
+                                &str_arg(&req, "reason")?,
+                            )
+                            .map_err(|e| e.to_string())?;
+                        json!(st)
+                    }
+                    "bill_retention_profile" => {
+                        let c = match opt_arg(&req, "country") {
+                            Some(code) => service
+                                .set_retention_profile(&code)
+                                .map_err(|e| e.to_string())?,
+                            None => service.retention_profile().map_err(|e| e.to_string())?,
+                        };
+                        json!({ "country": c })
                     }
                     _ => json!({ "status": "unknown tool" }),
                 };
