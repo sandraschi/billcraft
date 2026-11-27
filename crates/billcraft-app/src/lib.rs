@@ -8,8 +8,9 @@ use craft_biz::bus::Bus;
 use craft_biz::Money;
 use craft_biz_ui::bookend::{self, Bar, Spec};
 use craft_biz_ui::menu::Item;
-use craft_biz_ui::theme::{self, tokens};
-use eframe::egui::{self, Color32, RichText};
+use craft_biz_ui::theme::{self, tokens, Tone};
+use craft_biz_ui::widgets;
+use eframe::egui::{self, RichText};
 use std::path::PathBuf;
 
 pub fn resolve_db(path: Option<PathBuf>) -> PathBuf {
@@ -132,6 +133,8 @@ pub struct BillCraftApp {
     hold_actor: String,
     hold_reason: String,
     holding: bool,
+    filter_status: Option<InvoiceStatus>,
+    show_create: bool,
 }
 
 type BillApp = BillCraftApp;
@@ -223,6 +226,8 @@ impl BillCraftApp {
             hold_actor: String::new(),
             hold_reason: String::new(),
             holding: false,
+            filter_status: None,
+            show_create: false,
         };
         app.refresh();
         app
@@ -279,9 +284,14 @@ impl BillCraftApp {
 
     fn refresh(&mut self) {
         let store = self.service.store();
-        self.invoices = store.list_invoices(None).unwrap_or_default();
+        self.invoices = store.list_invoices(self.filter_status).unwrap_or_default();
         self.subs = store.list_subscriptions().unwrap_or_default();
         self.stats = store.stats().unwrap_or_else(|_| empty_stats());
+        if self.selected_invoice.is_none() {
+            if let Some(first) = self.invoices.first() {
+                self.selected_invoice = Some(first.id.clone());
+            }
+        }
         if let Some(id) = &self.selected_invoice {
             self.items = store.get_items(id).unwrap_or_default();
         } else {
@@ -646,16 +656,36 @@ impl BillCraftApp {
     }
 
     fn paint_list(&mut self, ui: &mut egui::Ui) {
-        ui.heading(bookend::t(self.lang_de, "Rechnungen", "Invoices"));
+        ui.horizontal_wrapped(|ui| {
+            ui.heading(bookend::t(self.lang_de, "Rechnungen", "Invoices"));
+            ui.separator();
+            let mut fbtn = |ui: &mut egui::Ui, st: Option<InvoiceStatus>, lbl: &str| {
+                if ui.selectable_label(self.filter_status == st, lbl).clicked() {
+                    self.filter_status = st;
+                    self.refresh();
+                }
+            };
+            fbtn(ui, None, "All");
+            fbtn(ui, Some(InvoiceStatus::Draft), "Draft");
+            fbtn(ui, Some(InvoiceStatus::Issued), "Issued");
+            fbtn(ui, Some(InvoiceStatus::Paid), "Paid");
+            fbtn(ui, Some(InvoiceStatus::Overdue), "Overdue");
+        });
         if self.invoices.is_empty() {
-            ui.label("No invoices yet. Create one, or load the Northwind Traders demo.");
+            widgets::empty_state(
+                ui,
+                "No Invoices Found",
+                "Create a new invoice or click 'Load Northwind demo' to populate sample Austrian & EU invoices.",
+            );
+            return;
         }
-        egui::ScrollArea::vertical()
-            .max_height(220.0)
+        egui::ScrollArea::both()
+            .id_salt("bill_inv_scroll")
+            .max_height(260.0)
             .show(ui, |ui| {
                 egui::Grid::new("invoice_grid")
                     .striped(true)
-                    .min_col_width(80.0)
+                    .min_col_width(68.0)
                     .show(ui, |ui| {
                         ui.label(RichText::new("Number").strong());
                         ui.label(RichText::new("Customer").strong());
@@ -666,13 +696,23 @@ impl BillCraftApp {
                         ui.end_row();
                         let mut select_inv = None;
                         for inv in &self.invoices {
-                            ui.label(&inv.id);
-                            ui.label(&inv.customer_name);
-                            let mut status = inv.status.as_str().to_string();
-                            if inv.legal_hold {
-                                status.push_str(if self.lang_de { " [Sperre]" } else { " [hold]" });
+                            let is_sel = self.selected_invoice.as_deref() == Some(inv.id.as_str());
+                            if ui.selectable_label(is_sel, &inv.id).clicked() {
+                                select_inv = Some(inv.id.clone());
                             }
-                            ui.label(status);
+                            ui.label(&inv.customer_name);
+                            let (tone, st_txt) = match inv.status {
+                                InvoiceStatus::Paid => (Tone::Ok, "paid"),
+                                InvoiceStatus::Issued => (Tone::Info, "issued"),
+                                InvoiceStatus::Overdue => (Tone::Danger, "overdue"),
+                                InvoiceStatus::Draft => (Tone::Warn, "draft"),
+                                InvoiceStatus::Canceled => (Tone::Danger, "canceled"),
+                            };
+                            if inv.legal_hold {
+                                widgets::pill(ui, &format!("{st_txt} [hold]"), Tone::Danger);
+                            } else {
+                                widgets::pill(ui, st_txt, tone);
+                            }
                             ui.label(inv.due_date.to_string());
                             ui.label(Money::from_cents(inv.gross_cents).format_eur());
                             if ui.button("Open").clicked() {
@@ -799,17 +839,17 @@ impl BillCraftApp {
                 Money::from_cents(item.total_cents).format_eur()
             ));
         }
-        ui.horizontal(|ui| {
-            labeled(ui, "Description", &mut self.line_desc, 130.0);
-            labeled(ui, "Qty", &mut self.line_qty, 44.0);
-            labeled(ui, "Price", &mut self.line_price, 72.0);
+        ui.horizontal_wrapped(|ui| {
+            labeled(ui, "Description", &mut self.line_desc, 120.0);
+            labeled(ui, "Qty", &mut self.line_qty, 40.0);
+            labeled(ui, "Price", &mut self.line_price, 68.0);
             labeled(ui, "USt %", &mut self.line_tax, 36.0);
             if ui.button("Add line").clicked() {
                 self.add_line();
             }
         });
         ui.label("Price is Austrian: 150,00 or 1.250,50.");
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui.button("Issue").clicked() {
                 self.notice = match self.service.issue_invoice(&id) {
                     Ok(_) => format!("{id} issued."),
@@ -834,20 +874,20 @@ impl BillCraftApp {
         });
         ui.separator();
         ui.label(RichText::new("Buyer address for XRechnung").strong());
-        ui.horizontal(|ui| {
-            labeled(ui, "Street", &mut self.buyer_street, 140.0);
-            labeled(ui, "City", &mut self.buyer_city, 100.0);
+        ui.horizontal_wrapped(|ui| {
+            labeled(ui, "Street", &mut self.buyer_street, 130.0);
+            labeled(ui, "City", &mut self.buyer_city, 90.0);
         });
-        ui.horizontal(|ui| {
-            labeled(ui, "Postcode", &mut self.buyer_postcode, 70.0);
-            labeled(ui, "Country", &mut self.buyer_country, 40.0);
-            labeled(ui, "Buyer ref", &mut self.buyer_ref, 120.0);
+        ui.horizontal_wrapped(|ui| {
+            labeled(ui, "Postcode", &mut self.buyer_postcode, 64.0);
+            labeled(ui, "Country", &mut self.buyer_country, 38.0);
+            labeled(ui, "Buyer ref", &mut self.buyer_ref, 110.0);
         });
-        ui.horizontal(|ui| {
-            labeled(ui, "Scheme", &mut self.buyer_scheme, 50.0);
-            labeled(ui, "Peppol id", &mut self.buyer_peppol, 160.0);
+        ui.horizontal_wrapped(|ui| {
+            labeled(ui, "Scheme", &mut self.buyer_scheme, 48.0);
+            labeled(ui, "Peppol id", &mut self.buyer_peppol, 140.0);
         });
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui.button("ebInterface").clicked() {
                 self.export_ebinterface();
             }
@@ -861,13 +901,13 @@ impl BillCraftApp {
                 self.send_peppol();
             }
         });
-        ui.horizontal(|ui| {
-            labeled(ui, "Creditor", &mut self.sepa_name, 120.0);
-            labeled(ui, "IBAN", &mut self.sepa_iban, 160.0);
+        ui.horizontal_wrapped(|ui| {
+            labeled(ui, "Creditor", &mut self.sepa_name, 110.0);
+            labeled(ui, "IBAN", &mut self.sepa_iban, 150.0);
         });
-        ui.horizontal(|ui| {
-            labeled(ui, "BIC", &mut self.sepa_bic, 90.0);
-            labeled(ui, "Creditor id", &mut self.sepa_id, 150.0);
+        ui.horizontal_wrapped(|ui| {
+            labeled(ui, "BIC", &mut self.sepa_bic, 85.0);
+            labeled(ui, "Creditor id", &mut self.sepa_id, 140.0);
         });
     }
 
@@ -973,48 +1013,89 @@ impl BillApp {
             ui.label(RichText::new(&self.notice).color(accent));
         }
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            kpi(
+        ui.horizontal_wrapped(|ui| {
+            widgets::kpi(
                 ui,
                 bookend::t(self.lang_de, "Fakturiert", "Invoiced"),
-                self.stats.total_gross_cents,
-                tokens(self.dark).text,
+                &Money::from_cents(self.stats.total_gross_cents).format_eur(),
+                Some((&format!("{} invoices", self.stats.total_invoices), Tone::Info)),
             );
-            ui.separator();
-            kpi(
+            widgets::kpi(
                 ui,
                 bookend::t(self.lang_de, "Bezahlt", "Paid"),
-                self.stats.paid_gross_cents,
-                Color32::from_rgb(46, 204, 113),
+                &Money::from_cents(self.stats.paid_gross_cents).format_eur(),
+                Some(("Settled", Tone::Ok)),
             );
-            ui.separator();
-            kpi(
+            widgets::kpi(
                 ui,
                 bookend::t(self.lang_de, "Überfällig", "Overdue"),
-                self.stats.overdue_gross_cents,
-                Color32::from_rgb(231, 76, 60),
+                &Money::from_cents(self.stats.overdue_gross_cents).format_eur(),
+                Some((
+                    if self.stats.overdue_gross_cents > 0 {
+                        "Action needed"
+                    } else {
+                        "All clear"
+                    },
+                    if self.stats.overdue_gross_cents > 0 {
+                        Tone::Danger
+                    } else {
+                        Tone::Ok
+                    },
+                )),
             );
+            widgets::kpi(
+                ui,
+                "MRR",
+                &Money::from_cents(self.stats.mrr_cents).format_eur(),
+                Some((&format!("{} subscriptions", self.subs.len()), Tone::Info)),
+            );
+        });
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .selectable_label(
+                    self.show_create,
+                    bookend::t(self.lang_de, "+ Neue Rechnung", "+ New Invoice"),
+                )
+                .clicked()
+            {
+                self.show_create = !self.show_create;
+            }
+            if ui.button("Load Northwind demo").clicked() {
+                self.load_demo();
+            }
         });
         ui.separator();
         ui.columns(2, |cols| {
             cols[0].vertical(|ui| {
-                self.paint_create(ui);
+                if self.show_create || self.invoices.is_empty() {
+                    widgets::card(ui, |ui| {
+                        self.paint_create(ui);
+                    });
+                    ui.add_space(6.0);
+                }
+                widgets::card(ui, |ui| {
+                    self.paint_list(ui);
+                });
                 ui.add_space(6.0);
-                self.paint_list(ui);
                 self.paint_subscriptions(ui);
             });
             cols[1].vertical(|ui| {
-                self.paint_detail(ui);
+                widgets::card(ui, |ui| {
+                    self.paint_detail(ui);
+                });
                 ui.add_space(6.0);
                 self.paint_company(ui);
                 if let Some(xml) = &self.preview {
                     ui.add_space(6.0);
-                    ui.label(RichText::new(&self.preview_title).strong());
-                    egui::ScrollArea::vertical()
-                        .max_height(160.0)
-                        .show(ui, |ui| {
-                            ui.code(xml);
-                        });
+                    widgets::card(ui, |ui| {
+                        ui.label(RichText::new(&self.preview_title).strong());
+                        egui::ScrollArea::vertical()
+                            .max_height(160.0)
+                            .show(ui, |ui| {
+                                ui.code(xml);
+                            });
+                    });
                 }
             });
         });
@@ -1048,14 +1129,6 @@ fn empty_stats() -> BillStats {
         overdue_gross_cents: 0,
         mrr_cents: 0,
     }
-}
-
-fn kpi(ui: &mut egui::Ui, name: &str, cents: i64, color: Color32) {
-    ui.label(
-        RichText::new(format!("{name}: {}", Money::from_cents(cents).format_eur()))
-            .color(color)
-            .strong(),
-    );
 }
 
 fn labeled(ui: &mut egui::Ui, name: &str, value: &mut String, width: f32) {
