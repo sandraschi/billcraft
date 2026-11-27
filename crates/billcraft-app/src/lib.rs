@@ -7,6 +7,7 @@ use chrono::{Days, Local, NaiveDate};
 use craft_biz::bus::Bus;
 use craft_biz::Money;
 use craft_biz_ui::bookend::{self, Bar, Spec};
+use craft_biz_ui::kanban::{self, Board, Card, Column};
 use craft_biz_ui::menu::Item;
 use craft_biz_ui::theme::{self, tokens, Tone};
 use craft_biz_ui::widgets;
@@ -135,6 +136,7 @@ pub struct BillCraftApp {
     holding: bool,
     filter_status: Option<InvoiceStatus>,
     show_create: bool,
+    show_kanban: bool,
 }
 
 type BillApp = BillCraftApp;
@@ -228,6 +230,7 @@ impl BillCraftApp {
             holding: false,
             filter_status: None,
             show_create: false,
+            show_kanban: false,
         };
         app.refresh();
         app
@@ -727,6 +730,75 @@ impl BillCraftApp {
             });
     }
 
+    fn paint_kanban(&mut self, ui: &mut egui::Ui) {
+        ui.heading(bookend::t(self.lang_de, "Rechnungs-Pipeline", "Invoice Pipeline"));
+        if self.invoices.is_empty() {
+            widgets::empty_state(
+                ui,
+                "No Invoices Found",
+                "Create an invoice or load the Northwind demo to use the board.",
+            );
+            return;
+        }
+        let columns = vec![
+            Column::new("draft", "Draft", Tone::Warn),
+            Column::new("issued", "Issued", Tone::Info),
+            Column::new("paid", "Paid", Tone::Ok),
+            Column::new("overdue", "Overdue", Tone::Danger),
+        ];
+        let cards: Vec<Card> = self
+            .invoices
+            .iter()
+            .filter(|inv| inv.status != InvoiceStatus::Canceled)
+            .map(|inv| {
+                let (col, accent) = match inv.status {
+                    InvoiceStatus::Draft => ("draft", Tone::Warn),
+                    InvoiceStatus::Issued => ("issued", Tone::Info),
+                    InvoiceStatus::Paid => ("paid", Tone::Ok),
+                    InvoiceStatus::Overdue => ("overdue", Tone::Danger),
+                    InvoiceStatus::Canceled => ("draft", Tone::Danger),
+                };
+                Card {
+                    id: inv.id.clone(),
+                    column: col.into(),
+                    lane: String::new(),
+                    key: inv.id.clone(),
+                    title: inv.customer_name.clone(),
+                    tags: Vec::new(),
+                    accent,
+                    badge: Some((Money::from_cents(inv.gross_cents).format_eur(), accent)),
+                    assignee: None,
+                    meta: vec![format!("Due {}", inv.due_date)],
+                    blocked: inv.legal_hold.then(|| "Legal hold active".into()),
+                    done: inv.status == InvoiceStatus::Paid,
+                }
+            })
+            .collect();
+        let events = Board::new("billcraft_pipeline", &columns, &cards)
+            .add_buttons(false)
+            .selected(self.selected_invoice.as_deref())
+            .show(ui);
+        for ev in events {
+            match ev {
+                kanban::Event::Select(id) | kanban::Event::Open(id) => self.select(id),
+                kanban::Event::Moved { card, to, from, .. } if to != from => {
+                    let res = match to.as_str() {
+                        "issued" => self.service.issue_invoice(&card).map(|_| ()),
+                        "paid" => self.service.mark_paid(&card).map(|_| ()),
+                        "overdue" => self.service.flag_overdue(&card).map(|_| ()),
+                        _ => Ok(()),
+                    };
+                    self.notice = match res {
+                        Ok(()) => format!("{card} moved to {to}."),
+                        Err(e) => e.to_string(),
+                    };
+                    self.refresh();
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn paint_detail(&mut self, ui: &mut egui::Ui) {
         let Some(id) = self.selected_invoice.clone() else {
             ui.heading(bookend::t(self.lang_de, "Rechnung", "Invoice"));
@@ -1053,6 +1125,19 @@ impl BillApp {
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             if ui
+                .selectable_label(!self.show_kanban, bookend::t(self.lang_de, "Liste", "Table"))
+                .clicked()
+            {
+                self.show_kanban = false;
+            }
+            if ui
+                .selectable_label(self.show_kanban, bookend::t(self.lang_de, "Kanban-Board", "Pipeline Board"))
+                .clicked()
+            {
+                self.show_kanban = true;
+            }
+            ui.separator();
+            if ui
                 .selectable_label(
                     self.show_create,
                     bookend::t(self.lang_de, "+ Neue Rechnung", "+ New Invoice"),
@@ -1074,9 +1159,15 @@ impl BillApp {
                     });
                     ui.add_space(6.0);
                 }
-                widgets::card(ui, |ui| {
-                    self.paint_list(ui);
-                });
+                if self.show_kanban {
+                    widgets::card(ui, |ui| {
+                        self.paint_kanban(ui);
+                    });
+                } else {
+                    widgets::card(ui, |ui| {
+                        self.paint_list(ui);
+                    });
+                }
                 ui.add_space(6.0);
                 self.paint_subscriptions(ui);
             });
