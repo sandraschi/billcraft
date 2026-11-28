@@ -731,7 +731,11 @@ impl BillCraftApp {
     }
 
     fn paint_kanban(&mut self, ui: &mut egui::Ui) {
-        ui.heading(bookend::t(self.lang_de, "Rechnungs-Pipeline", "Invoice Pipeline"));
+        ui.heading(bookend::t(
+            self.lang_de,
+            "Rechnungs-Pipeline",
+            "Invoice Pipeline",
+        ));
         if self.invoices.is_empty() {
             widgets::empty_state(
                 ui,
@@ -1090,7 +1094,10 @@ impl BillApp {
                 ui,
                 bookend::t(self.lang_de, "Fakturiert", "Invoiced"),
                 &Money::from_cents(self.stats.total_gross_cents).format_eur(),
-                Some((&format!("{} invoices", self.stats.total_invoices), Tone::Info)),
+                Some((
+                    &format!("{} invoices", self.stats.total_invoices),
+                    Tone::Info,
+                )),
             );
             widgets::kpi(
                 ui,
@@ -1125,13 +1132,19 @@ impl BillApp {
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             if ui
-                .selectable_label(!self.show_kanban, bookend::t(self.lang_de, "Liste", "Table"))
+                .selectable_label(
+                    !self.show_kanban,
+                    bookend::t(self.lang_de, "Liste", "Table"),
+                )
                 .clicked()
             {
                 self.show_kanban = false;
             }
             if ui
-                .selectable_label(self.show_kanban, bookend::t(self.lang_de, "Kanban-Board", "Pipeline Board"))
+                .selectable_label(
+                    self.show_kanban,
+                    bookend::t(self.lang_de, "Kanban-Board", "Pipeline Board"),
+                )
                 .clicked()
             {
                 self.show_kanban = true;
