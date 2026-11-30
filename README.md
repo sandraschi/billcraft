@@ -31,6 +31,7 @@ Installs the Windows app and the CLI (Start Menu shortcut, CLI on the user PATH)
 - **ISO 20022 SEPA Direct Debit (`pain.008.001.02`)**: Automated direct debit batch XML generation with Austrian creditor identifiers.
 - **Subscription Engine**: Automated monthly and annual recurring invoice generation.
 - **Event Bus Integration**: Drains `contract.signed` from `contractcraft` and `timesheet.approved` from `teamcraft`; emits `invoice.issued`, `invoice.paid`, and `invoice.overdue`.
+  ShopCraft channels: `order.paid`, `ticket.issued` and `amazon.invoice_requested` become one invoice per order, issued and marked paid (VAT from `vat_cents`, `vat_pct` or `reverse_charge`, else 20% included); `b2b.invoice_due` becomes an issued invoice due in 30 days; `ticket.refunded` cancels the ticket's invoice and sends TaskCraft a `task.requested` to book the refund. Informational kinds (`rental.booked`, `ticket.checked_in`, `sub.mandate_created`, `b2b.order_submitted`) are acknowledged; unknown kinds are rejected with a reason instead of being dropped.
 - **Tri-Modal Interface**:
   - **L1 CLI**: Scriptable automation.
   - **L2 MCP**: 8 FastMCP tools for AI agent orchestration.

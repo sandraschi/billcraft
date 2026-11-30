@@ -5,7 +5,7 @@
 pub use billcraft_store::*;
 mod peppol;
 use chrono::Local;
-use craft_biz::bus::Bus;
+use craft_biz::bus::{Bus, Event};
 use craft_biz::BizError;
 pub use peppol::{PeppolOutcome, PeppolTransport, SigningMaterial};
 use serde::{Deserialize, Serialize};
@@ -156,10 +156,21 @@ impl BillService {
         peppol::send_with(&self.store, invoice_id, transport, material)
     }
 
-    /// Drains `contract.signed` and `timesheet.approved` into draft invoices.
+    /// Drains the BillCraft inbox.
+    ///
+    /// - `contract.signed`, `timesheet.approved`: draft invoices (20% tax).
+    /// - `order.paid`, `ticket.issued`, `amazon.invoice_requested` (ShopCraft
+    ///   channels): one invoice per order, issued and marked paid.
+    /// - `b2b.invoice_due`: one issued invoice per wholesale order, due in 30 days.
+    /// - `ticket.refunded`: cancels the ticket's invoice and asks TaskCraft for
+    ///   a task to book the refund (the event carries no amount).
+    /// - `rental.booked`, `ticket.checked_in`, `sub.mandate_created`,
+    ///   `b2b.order_submitted`: acknowledged, nothing to bill yet.
+    /// - anything else: rejected with a reason, so the sender can see it.
     ///
     /// Money fields are required. A missing amount is rejected, not replaced
-    /// with a default rate or contract value. Tax on these drafts is 20%.
+    /// with a default rate or contract value. Re-delivered shop events find
+    /// their invoice and change nothing.
     pub fn drain_inbox(&self) -> Result<DrainSummary, BillCoreError> {
         let mut created = Vec::new();
         let Some(bus) = &self.bus else {
@@ -176,7 +187,18 @@ impl BillService {
             let outcome = match ev.kind.as_str() {
                 "contract.signed" => self.apply_contract_signed(&ev.payload),
                 "timesheet.approved" => self.apply_timesheet_approved(&ev.payload),
-                _ => Ok(None),
+                "order.paid" | "ticket.issued" | "amazon.invoice_requested" => {
+                    self.apply_shop_sale(&ev, true)
+                }
+                "b2b.invoice_due" => self.apply_shop_sale(&ev, false),
+                "ticket.refunded" => self.apply_shop_refund(&ev),
+                "rental.booked"
+                | "ticket.checked_in"
+                | "sub.mandate_created"
+                | "b2b.order_submitted" => Ok(None),
+                other => Err(BillCoreError::Validation(format!(
+                    "billcraft does not handle event kind {other}"
+                ))),
             };
             match outcome {
                 Ok(Some(id)) => {
@@ -270,6 +292,178 @@ impl BillService {
             0.20,
         )?;
         Ok(Some(inv_id))
+    }
+
+    /// One invoice for a shop order. `paid` orders were paid at checkout and
+    /// are issued and marked paid at once; wholesale orders are issued with
+    /// 30 days to pay.
+    fn apply_shop_sale(&self, ev: &Event, paid: bool) -> Result<Option<String>, BillCoreError> {
+        let p = &ev.payload;
+        let (net_cents, tax_rate) = shop_net_and_rate(&ev.kind, p)?;
+        let reference = shop_reference(ev);
+        let inv_id = shop_invoice_id(&ev.source, &reference);
+        if self.store.get_invoice(&inv_id).is_ok() {
+            return Ok(None);
+        }
+        let label = shop_label(&ev.source);
+        let (customer_id, customer_name) = match optional_str(p, "account_code") {
+            Some(account) => (account.to_string(), account.to_string()),
+            None => (
+                format!("shop-{}", ev.source),
+                optional_str(p, "customer_name")
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("{label} customer")),
+            ),
+        };
+        let email = optional_str(p, "customer_email").unwrap_or_default();
+        let today = Local::now().date_naive();
+        let due = if paid {
+            today
+        } else {
+            today + chrono::Days::new(30)
+        };
+        self.store.create_invoice(
+            &inv_id,
+            &customer_id,
+            &customer_name,
+            email,
+            None,
+            None,
+            None,
+            today,
+            due,
+            Some(&format!("{} {reference} from {}", ev.kind, ev.source)),
+        )?;
+        self.store.add_item(
+            &inv_id,
+            &format!("{label} order {reference}"),
+            1.0,
+            net_cents,
+            tax_rate,
+        )?;
+        self.issue_invoice(&inv_id)?;
+        if paid {
+            self.mark_paid(&inv_id)?;
+        }
+        Ok(Some(inv_id))
+    }
+
+    /// Cancels the refunded ticket's invoice and asks TaskCraft for a task to
+    /// book the money back: the event says what was refunded, not how much.
+    fn apply_shop_refund(&self, ev: &Event) -> Result<Option<String>, BillCoreError> {
+        let reference = shop_reference(ev);
+        let inv_id = shop_invoice_id(&ev.source, &reference);
+        let found = match self.store.get_invoice(&inv_id) {
+            Ok(inv) => {
+                if inv.status != InvoiceStatus::Canceled {
+                    self.store.update_status(&inv_id, InvoiceStatus::Canceled)?;
+                }
+                true
+            }
+            Err(_) => false,
+        };
+        if let Some(bus) = &self.bus {
+            let label = shop_label(&ev.source);
+            let description = if found {
+                format!("{label} refunded {reference}. BillCraft canceled invoice {inv_id}; book the refund payment.")
+            } else {
+                format!("{label} refunded {reference}. BillCraft has no invoice for it; check the shop and book the refund.")
+            };
+            bus.emit(
+                "billcraft",
+                "taskcraft",
+                "task.requested",
+                json!({
+                    "title": format!("Book refund for {label} {reference}"),
+                    "description": description,
+                    "priority": "high",
+                    "labels": ["refund", "billcraft"],
+                }),
+            )?;
+        }
+        Ok(None)
+    }
+}
+
+/// VAT rates a shop total is snapped to when the event gives the tax in cents
+/// (Austria and Germany), so the invoice shows 20% and not 19.998%.
+const VAT_RATES: &[f64] = &[0.0, 0.05, 0.07, 0.10, 0.13, 0.19, 0.20];
+
+/// Net cents and tax rate of a shop order. Shop totals include VAT. The rate
+/// comes from `reverse_charge`, `vat_cents` or `vat_pct`; without any of
+/// them the Austrian standard rate (20%) is assumed. The total is required.
+fn shop_net_and_rate(kind: &str, p: &serde_json::Value) -> Result<(i64, f64), BillCoreError> {
+    let gross = [
+        "total_cents",
+        "gross_cents",
+        "amount_cents",
+        "total_fee_cents",
+    ]
+    .iter()
+    .find_map(|k| p.get(*k).and_then(serde_json::Value::as_i64))
+    .ok_or_else(|| BillCoreError::Validation(format!("{kind} has no total (total_cents)")))?;
+    if gross <= 0 {
+        return Err(BillCoreError::Validation(format!(
+            "{kind} total must be positive cents"
+        )));
+    }
+    if p.get("reverse_charge").and_then(serde_json::Value::as_bool) == Some(true) {
+        return Ok((gross, 0.0));
+    }
+    if let Some(vat) = p.get("vat_cents").and_then(serde_json::Value::as_i64) {
+        let net = gross - vat;
+        if vat < 0 || net <= 0 {
+            return Err(BillCoreError::Validation(format!(
+                "{kind} vat_cents {vat} does not fit total {gross}"
+            )));
+        }
+        let rate = vat as f64 / net as f64;
+        let rate = VAT_RATES
+            .iter()
+            .copied()
+            .find(|r| (r - rate).abs() < 0.005)
+            .unwrap_or(rate);
+        return Ok((net, rate));
+    }
+    let rate = match p.get("vat_pct").and_then(serde_json::Value::as_f64) {
+        Some(pct) if (0.0..100.0).contains(&pct) => pct / 100.0,
+        Some(pct) => {
+            return Err(BillCoreError::Validation(format!(
+                "{kind} vat_pct {pct} is not a percentage"
+            )))
+        }
+        None => 0.20,
+    };
+    Ok(((gross as f64 / (1.0 + rate)).round() as i64, rate))
+}
+
+/// The shop's own order, booking, subscription or ticket number.
+fn shop_reference(ev: &Event) -> String {
+    [
+        "order_no",
+        "order_number",
+        "booking_number",
+        "sub_number",
+        "amazon_order_id",
+        "ticket_code",
+    ]
+    .iter()
+    .find_map(|k| optional_str(&ev.payload, k))
+    .map(str::to_string)
+    .unwrap_or_else(|| ev.id.clone())
+}
+
+fn shop_invoice_id(source: &str, reference: &str) -> String {
+    format!("INV-SHOP-{source}-{reference}")
+}
+
+/// "webshopcraft" -> "Webshop".
+fn shop_label(source: &str) -> String {
+    let base = source.strip_suffix("craft").unwrap_or(source);
+    let mut chars = base.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+        None => "Shop".into(),
     }
 }
 
@@ -392,6 +586,102 @@ mod tests {
             return Err(format!("failed {}", failed.len()));
         }
 
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
+    fn drain_books_shop_orders_once_and_rejects_unknown_kinds() -> Result<(), String> {
+        let root = std::env::temp_dir().join(format!("billcraft-shop-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+        let bus = Bus::new(&root);
+        let emit = |source: &str, kind: &str, payload: serde_json::Value| {
+            bus.emit(source, "billcraft", kind, payload)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        };
+        let order = json!({
+            "order_no": "W-1001", "total_cents": 24_800, "vat_cents": 4_133,
+            "customer_name": "Joe Mocky", "customer_email": "joe@example.invalid"
+        });
+        emit("webshopcraft", "order.paid", order.clone())?;
+        emit("webshopcraft", "order.paid", order)?;
+        emit(
+            "wholesalecraft",
+            "b2b.invoice_due",
+            json!({"order_number": "B-7", "account_code": "ACME", "total_cents": 50_000, "reverse_charge": true}),
+        )?;
+        emit(
+            "ticketshopcraft",
+            "ticket.issued",
+            json!({"ticket_code": "T-1", "code": "GALA", "quantity": 2, "total_cents": 6_000}),
+        )?;
+        emit(
+            "ticketshopcraft",
+            "ticket.refunded",
+            json!({"ticket_code": "T-1", "code": "GALA"}),
+        )?;
+        emit(
+            "rentalshopcraft",
+            "rental.booked",
+            json!({"booking_number": "R-1"}),
+        )?;
+        emit("webshopcraft", "order.lost", json!({}))?;
+        emit("subshopcraft", "order.paid", json!({"sub_number": "S-1"}))?;
+
+        let store = BillStore::open_in_memory().map_err(|e| e.to_string())?;
+        let service = BillService::new(store, Some(Bus::new(&root)));
+        let summary = service.drain_inbox().map_err(|e| e.to_string())?;
+        if summary.created_invoices.len() != 3 {
+            return Err(format!("created {:?}", summary.created_invoices));
+        }
+        let web = service
+            .store()
+            .get_invoice("INV-SHOP-webshopcraft-W-1001")
+            .map_err(|e| e.to_string())?;
+        // 248.00 gross with 41.33 VAT: 206.67 net at 20%.
+        if web.status != InvoiceStatus::Paid
+            || web.net_cents != 20_667
+            || web.gross_cents != 24_800
+            || web.customer_name != "Joe Mocky"
+        {
+            return Err(format!("web invoice {web:?}"));
+        }
+        let b2b = service
+            .store()
+            .get_invoice("INV-SHOP-wholesalecraft-B-7")
+            .map_err(|e| e.to_string())?;
+        if b2b.status != InvoiceStatus::Issued
+            || b2b.gross_cents != 50_000
+            || b2b.customer_name != "ACME"
+        {
+            return Err(format!("b2b invoice {b2b:?}"));
+        }
+        let ticket = service
+            .store()
+            .get_invoice("INV-SHOP-ticketshopcraft-T-1")
+            .map_err(|e| e.to_string())?;
+        if ticket.status != InvoiceStatus::Canceled {
+            return Err(format!("refunded ticket {:?}", ticket.status));
+        }
+        let tasks = Bus::new(&root)
+            .pending("taskcraft")
+            .map_err(|e| e.to_string())?;
+        if tasks.len() != 1 || tasks[0].kind != "task.requested" {
+            return Err(format!("taskcraft inbox {tasks:?}"));
+        }
+        let failed = Bus::new(&root)
+            .history("billcraft", EventState::Failed, 10)
+            .map_err(|e| e.to_string())?;
+        let mut reasons: Vec<String> = failed.into_iter().filter_map(|e| e.error).collect();
+        reasons.sort();
+        if reasons.len() != 2
+            || !reasons[0].contains("does not handle event kind order.lost")
+            || !reasons[1].contains("order.paid has no total")
+        {
+            return Err(format!("failed {reasons:?}"));
+        }
         let _ = fs::remove_dir_all(&root);
         Ok(())
     }
