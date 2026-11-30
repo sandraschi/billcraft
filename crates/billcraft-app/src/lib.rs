@@ -47,14 +47,17 @@ pub fn seed_demo_at(path: &std::path::Path) -> Result<usize, String> {
     store.seed_northwind_demo().map_err(|e| e.to_string())
 }
 
+/// The craft-biz bus every craft shares: `CRAFT_BIZ_BUS`, else
+/// `%LOCALAPPDATA%\craft-biz\bus` (craft-biz `Bus::default_root`), where
+/// ShopCraft, StockCraft and TaskCraft read and write. `CRAFT_BUS_DIR`, the
+/// variable BillCraft used before, still wins when set.
 fn resolve_bus() -> Option<Bus> {
     if let Ok(dir) = std::env::var("CRAFT_BUS_DIR") {
-        return Some(Bus::new(PathBuf::from(dir)));
+        if !dir.trim().is_empty() {
+            return Some(Bus::new(PathBuf::from(dir)));
+        }
     }
-    if let Ok(local) = std::env::var("LOCALAPPDATA") {
-        return Some(Bus::new(PathBuf::from(local).join("craft-biz-bus")));
-    }
-    None
+    Some(Bus::new(Bus::default_root()))
 }
 
 pub fn run_smoke_checks() -> Result<(), Box<dyn std::error::Error>> {
