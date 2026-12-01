@@ -3,6 +3,16 @@
 # template in mcd and run mcp-central-docs\scripts\sync-craft-scaffold.ps1. Per-repo settings
 # live in scripts\craft.config.psd1. Windows PowerShell 5.1 compatible, ASCII only.
 
+
+# start.ps1 runs under Windows PowerShell 5.1, and a pwsh 7 parent hands its PSModulePath to every
+# child process. With 7's module folders ahead of $PSHOME\Modules, 5.1 autoloads PowerShell 7's
+# Microsoft.PowerShell.Utility, which exports none of the 5.1 cmdlets: Import-PowerShellDataFile
+# and friends go missing, the config never loads, and the launch fails with a wall of null
+# references. Put this PowerShell's own modules first so 5.1 resolves its own versions.
+if ($PSVersionTable.PSEdition -eq 'Desktop') {
+    $ownModules = Join-Path $PSHOME 'Modules'
+    if ($env:PSModulePath -notlike "$ownModules*") { $env:PSModulePath = "$ownModules;$env:PSModulePath" }
+}
 function Initialize-CraftCargo {
     $bin = Join-Path $env:USERPROFILE '.cargo\bin'
     if ((Test-Path -LiteralPath $bin) -and ($env:Path -notlike "*$bin*")) { $env:Path = "$bin;$env:Path" }
@@ -19,7 +29,16 @@ function Get-CraftConfig {
         Write-Host "[ERROR] $path is missing. Run mcp-central-docs\scripts\sync-craft-scaffold.ps1 -Repo <name>." -ForegroundColor Red
         exit 1
     }
+    if (-not (Get-Command Import-PowerShellDataFile -ErrorAction SilentlyContinue)) {
+        Write-Host '[ERROR] Import-PowerShellDataFile is missing: Windows PowerShell 5.1 cannot see its own modules.' -ForegroundColor Red
+        Write-Host "[ERROR] PSModulePath is $env:PSModulePath" -ForegroundColor Red
+        exit 1
+    }
     $c = Import-PowerShellDataFile -LiteralPath $path
+    if ($c -isnot [hashtable]) {
+        Write-Host "[ERROR] $path must hold a single @{...} settings hashtable." -ForegroundColor Red
+        exit 1
+    }
     $defaults = @{
         Display = $c.Name; AppPackage = $null; AppBin = $null; AppArgs = @()
         CliPackage = $null; CliBin = $null; McpPackage = $null; McpBin = $null
