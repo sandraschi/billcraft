@@ -159,6 +159,8 @@ impl BillService {
     /// Drains the BillCraft inbox.
     ///
     /// - `contract.signed`, `timesheet.approved`: draft invoices (20% tax).
+    /// - `quote.accepted` (DealCraft): one draft invoice per quote revision with
+    ///   the quote's lines, VAT rates and discount; EUR only.
     /// - `order.paid`, `ticket.issued`, `amazon.invoice_requested` (ShopCraft
     ///   channels): one invoice per order, issued and marked paid.
     /// - `b2b.invoice_due`: one issued invoice per wholesale order, due in 30 days.
@@ -186,6 +188,7 @@ impl BillService {
         for ev in events {
             let outcome = match ev.kind.as_str() {
                 "contract.signed" => self.apply_contract_signed(&ev.payload),
+                "quote.accepted" => self.apply_quote_accepted(&ev.payload),
                 "timesheet.approved" => self.apply_timesheet_approved(&ev.payload),
                 "order.paid" | "ticket.issued" | "amazon.invoice_requested" => {
                     self.apply_shop_sale(&ev, true)
@@ -253,6 +256,114 @@ impl BillService {
             value_cents,
             0.20,
         )?;
+        Ok(Some(inv_id))
+    }
+
+    /// `quote.accepted` from dealcraft: one draft invoice per quote revision
+    /// (`INV-<number>-r<rev>`) with the quote's lines and, per VAT rate, a
+    /// negative discount line, so the totals match the quote.
+    fn apply_quote_accepted(
+        &self,
+        payload: &serde_json::Value,
+    ) -> Result<Option<String>, BillCoreError> {
+        let number = required_str(payload, "quote_number")?;
+        let rev = payload
+            .get("revision")
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(1);
+        let customer = required_str(payload, "customer")?;
+        let currency = optional_str(payload, "currency").unwrap_or("EUR");
+        if currency != "EUR" {
+            return Err(BillCoreError::Validation(format!(
+                "quote {number} is in {currency}; billcraft invoices in EUR only"
+            )));
+        }
+        let lines = payload
+            .get("lines")
+            .and_then(serde_json::Value::as_array)
+            .filter(|l| !l.is_empty())
+            .ok_or_else(|| BillCoreError::Validation("lines are required".into()))?;
+        let discount_bp = payload
+            .get("discount_bp")
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(0);
+        if !(0..=10_000).contains(&discount_bp) {
+            return Err(BillCoreError::Validation(
+                "discount_bp must be 0-10000".into(),
+            ));
+        }
+        let mut parsed = Vec::new();
+        for l in lines {
+            let int = |k: &str| {
+                l.get(k)
+                    .and_then(serde_json::Value::as_i64)
+                    .ok_or_else(|| BillCoreError::Validation(format!("line {k} is required")))
+            };
+            let desc = required_str(l, "description")?;
+            let (qty, unit, vat) = (int("qty_milli")?, int("unit_cents")?, int("vat_pct")?);
+            if qty <= 0 || unit < 0 || ![0, 10, 13, 20].contains(&vat) {
+                return Err(BillCoreError::Validation(format!(
+                    "line {desc:?}: bad quantity, price or VAT"
+                )));
+            }
+            parsed.push((desc.to_string(), qty, unit, vat));
+        }
+        let inv_id = format!("INV-{number}-r{rev}");
+        if self.store.get_invoice(&inv_id).is_ok() {
+            return Ok(None);
+        }
+        let slug = customer.to_lowercase().replace(' ', "-");
+        let email = optional_str(payload, "customer_email")
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("billing@{slug}.example.invalid"));
+        let today = Local::now().date_naive();
+        let due = today + chrono::Days::new(14);
+        self.store.create_invoice(
+            &inv_id,
+            &slug,
+            customer,
+            &email,
+            None,
+            None,
+            None,
+            today,
+            due,
+            Some(&format!(
+                "Generated from accepted quote {number} rev {rev} (dealcraft)"
+            )),
+        )?;
+        // Half-up like dealcraft: per line net, then discount per VAT rate.
+        let half_up = |n: i128, d: i128| ((n * 2 + d) / (2 * d)) as i64;
+        let mut net_by_rate: std::collections::BTreeMap<i64, i64> = Default::default();
+        for (desc, qty, unit, vat) in &parsed {
+            self.store.add_item(
+                &inv_id,
+                desc,
+                *qty as f64 / 1000.0,
+                *unit,
+                *vat as f64 / 100.0,
+            )?;
+            *net_by_rate.entry(*vat).or_default() +=
+                half_up(i128::from(*qty) * i128::from(*unit), 1000);
+        }
+        if discount_bp > 0 {
+            for (vat, net) in net_by_rate {
+                let disc = half_up(i128::from(net) * i128::from(discount_bp), 10_000);
+                if disc > 0 {
+                    self.store.add_item(
+                        &inv_id,
+                        &format!(
+                            "Rabatt {},{:02} % (USt {vat} %)",
+                            discount_bp / 100,
+                            discount_bp % 100
+                        ),
+                        1.0,
+                        -disc,
+                        vat as f64 / 100.0,
+                    )?;
+                }
+            }
+        }
         Ok(Some(inv_id))
     }
 
@@ -503,6 +614,61 @@ mod tests {
     use craft_biz::bus::EventState;
     use serde_json::json;
     use std::fs;
+
+    #[test]
+    fn quote_accepted_becomes_one_draft_invoice() -> Result<(), String> {
+        let root = std::env::temp_dir().join(format!("billcraft-quote-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+        let bus = Bus::new(&root);
+        let accepted = json!({
+            "quote_number": "Q-2026-001",
+            "revision": 1,
+            "deal_id": 7,
+            "customer": "Mock Software GmbH",
+            "customer_email": "hannes@mock-software.example",
+            "currency": "EUR",
+            "discount_bp": 500,
+            "lines": [
+                { "description": "Wartung", "qty_milli": 2000, "unit_cents": 150000, "vat_pct": 20 },
+                { "description": "Fachbuch", "qty_milli": 1000, "unit_cents": 9990, "vat_pct": 10 }
+            ],
+            "net_cents": 294490,
+            "vat_cents": 57949,
+            "gross_cents": 352439
+        });
+        for _ in 0..2 {
+            bus.emit("dealcraft", "billcraft", "quote.accepted", accepted.clone())
+                .map_err(|e| e.to_string())?;
+        }
+        let mut usd = accepted.clone();
+        usd["quote_number"] = json!("Q-2026-002");
+        usd["currency"] = json!("USD");
+        bus.emit("dealcraft", "billcraft", "quote.accepted", usd)
+            .map_err(|e| e.to_string())?;
+        let store = BillStore::open_in_memory().map_err(|e| e.to_string())?;
+        let service = BillService::new(store, Some(bus));
+        let summary = service.drain_inbox().map_err(|e| e.to_string())?;
+        assert_eq!(summary.processed, 3);
+        assert_eq!(
+            summary.created_invoices,
+            vec!["INV-Q-2026-001-r1".to_string()]
+        );
+        let inv = service
+            .store()
+            .get_invoice("INV-Q-2026-001-r1")
+            .map_err(|e| e.to_string())?;
+        assert_eq!(inv.status, InvoiceStatus::Draft);
+        assert_eq!(inv.gross_cents, 352_439, "same totals as the quote");
+        let failed = service
+            .bus()
+            .ok_or("bus")?
+            .history("billcraft", EventState::Failed, 10)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(failed.len(), 1, "non-EUR quotes are refused");
+        assert!(failed[0].error.as_deref().unwrap_or("").contains("EUR"));
+        Ok(())
+    }
 
     #[test]
     fn drain_creates_drafts_and_rejects_missing_amounts() -> Result<(), String> {

@@ -485,7 +485,7 @@ fn print_tools_catalog() {
         { "name": "bill_retention_hold", "description": "Set a deletion ban on an invoice (e.g. open tax audit)" },
         { "name": "bill_retention_release", "description": "Release a deletion ban on an invoice" },
         { "name": "bill_retention_profile", "description": "Get or set the retention country profile (DE 8y, AT 7y, UK 6y, US 3y)" },
-        { "name": "inbox_drain", "description": "Drain cross-app events from teamcraft/contractcraft" }
+        { "name": "inbox_drain", "description": "Drain cross-app events from teamcraft/contractcraft/dealcraft" }
     ]);
     println!(
         "{}",

@@ -11,7 +11,7 @@ Local-first sovereign invoicing, subscription recurring billing, and European e-
 
 ## Bus Events
 
-- Inbound: `contract.signed` (ContractCraft), `timesheet.approved` (TeamCraft)
+- Inbound: `contract.signed` (ContractCraft), `timesheet.approved` (TeamCraft), `quote.accepted` (DealCraft)
 - Outbound: `invoice.issued`, `invoice.paid`, `invoice.overdue`
 
 ## Smoke Test
