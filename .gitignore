@@ -6,3 +6,7 @@
 .DS_Store
 Thumbs.db
 /dist
+
+# editor and agent backup files
+*.bak-*
+*.bak_*
