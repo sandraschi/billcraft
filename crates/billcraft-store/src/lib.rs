@@ -1813,8 +1813,73 @@ mod tests {
     use super::*;
 
     #[test]
-    #[allow(clippy::unwrap_used)]
     fn test_invoice_creation_and_recalculation() {
+        let xr = invoice_fixture_xrechnung();
+        assert!(xr.contains("xrechnung_3.0"));
+    }
+
+    /// The KoSIT check needs the validator jar and the XRechnung configuration
+    /// in target/xrechnung-validator (scripts/fetch-kosit-validator.ps1) and
+    /// Java 11+. Run with `cargo test -p billcraft-store -- --ignored`.
+    #[test]
+    #[ignore = "needs the KoSIT validator: run scripts/fetch-kosit-validator.ps1, then cargo test -p billcraft-store -- --ignored"]
+    #[allow(clippy::unwrap_used)]
+    fn kosit_validator_accepts_xrechnung_export() {
+        let xr = invoice_fixture_xrechnung();
+        let dir = std::env::temp_dir().join(format!("billcraft-xr-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let xml_path = dir.join("INV-001.xml");
+        std::fs::write(&xml_path, &xr).unwrap();
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/xrechnung-validator");
+        assert!(
+            root.is_dir(),
+            "KoSIT validator missing at {}: run scripts/fetch-kosit-validator.ps1",
+            root.display()
+        );
+        let canon = std::fs::canonicalize(&root).unwrap();
+        let canon_text = canon.to_string_lossy().to_string();
+        let root = std::path::PathBuf::from(
+            canon_text
+                .strip_prefix(r"\\?\")
+                .unwrap_or(canon_text.as_str()),
+        );
+        let jar = root.join("validator-1.6.3-standalone.jar");
+        let scenarios = root.join("config").join("scenarios.xml");
+        let repo = root.join("config");
+        assert!(
+            jar.is_file(),
+            "KoSIT validator jar missing at {}",
+            jar.display()
+        );
+        let output = std::process::Command::new("java")
+            .arg("-jar")
+            .arg(&jar)
+            .arg("-s")
+            .arg(&scenarios)
+            .arg("-r")
+            .arg(&repo)
+            .arg("-o")
+            .arg(&dir)
+            .arg("-p")
+            .arg(&xml_path)
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            output.status.success() && text.contains("Validation successful"),
+            "{text}"
+        );
+    }
+
+    /// INV-001 with ebInterface, SEPA and XRechnung exports checked; returns
+    /// the XRechnung XML.
+    #[allow(clippy::unwrap_used)]
+    fn invoice_fixture_xrechnung() -> String {
         let store = BillStore::open_in_memory().unwrap();
         let inv = store
             .create_invoice(
@@ -1908,49 +1973,7 @@ mod tests {
         assert!(xr.contains("<cbc:ID>INV-001</cbc:ID>"));
         assert!(xr.contains("<cbc:PayableAmount currencyID=\"EUR\">1800.00</cbc:PayableAmount>"));
         assert!(xr.contains("Architecture Consulting (hrs)"));
-        let dir = std::env::temp_dir().join(format!("billcraft-xr-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
-        let xml_path = dir.join("INV-001.xml");
-        std::fs::write(&xml_path, &xr).unwrap();
-        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/xrechnung-validator");
-        let canon = std::fs::canonicalize(&root).unwrap();
-        let canon_text = canon.to_string_lossy().to_string();
-        let root = std::path::PathBuf::from(
-            canon_text
-                .strip_prefix(r"\\?\")
-                .unwrap_or(canon_text.as_str()),
-        );
-        let jar = root.join("validator-1.6.3-standalone.jar");
-        let scenarios = root.join("config").join("scenarios.xml");
-        let repo = root.join("config");
-        assert!(
-            jar.is_file(),
-            "KoSIT validator jar missing at {}",
-            jar.display()
-        );
-        let output = std::process::Command::new("java")
-            .arg("-jar")
-            .arg(&jar)
-            .arg("-s")
-            .arg(&scenarios)
-            .arg("-r")
-            .arg(&repo)
-            .arg("-o")
-            .arg(&dir)
-            .arg("-p")
-            .arg(&xml_path)
-            .output()
-            .unwrap();
-        let text = format!(
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(
-            output.status.success() && text.contains("Validation successful"),
-            "{text}"
-        );
+        xr
     }
 
     #[test]

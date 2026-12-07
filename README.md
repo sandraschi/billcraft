@@ -26,7 +26,7 @@ Installs the Windows app and the CLI (Start Menu shortcut, CLI on the user PATH)
 ## Features
 
 - **Austrian ebInterface 6.1**: Full compliance with Austrian federal e-invoicing standards (`ebInterface:Invoice` XML).
-- **XRechnung 3.0.2**: UBL invoice from stored seller and buyer parties (`billcraft party`, then `billcraft export-xrechnung`). The fixture is accepted by KoSIT Validator 1.6.3 with the configuration of 31 August 2026. EndpointID is the participant id.
+- **XRechnung 3.0.2**: UBL invoice from stored seller and buyer parties (`billcraft party`, then `billcraft export-xrechnung`). The fixture is accepted by KoSIT Validator 1.6.3 with the configuration of 31 August 2026 (`scripts/fetch-kosit-validator.ps1`, then `cargo test -p billcraft-store -- --ignored`). EndpointID is the participant id.
 - **Peppol send**: `billcraft peppol-send <id>` builds the SBDH and posts one AS4 message when `BILLCRAFT_AP_CERT`, `BILLCRAFT_AP_KEY`, and `BILLCRAFT_SMP_URL` are set. A receipt marks it accepted. Without those three, the package is prepared and not sent. BillCraft is not an access point. See `PEPPOL.md` in mcp-central-docs.
 - **ISO 20022 SEPA Direct Debit (`pain.008.001.02`)**: Automated direct debit batch XML generation with Austrian creditor identifiers.
 - **Subscription Engine**: Automated monthly and annual recurring invoice generation.

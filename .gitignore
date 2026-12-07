@@ -10,3 +10,4 @@ Thumbs.db
 # editor and agent backup files
 *.bak-*
 *.bak_*
+*.md.*.bak
