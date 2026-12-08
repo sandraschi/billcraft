@@ -1,5 +1,19 @@
 # BillCraft PRD
 
+## Part 1: What BillCraft Is (For Founders & Friends)
+
+Getting paid should be the easiest part of running a small business, yet creating legally compliant invoices, keeping invoice numbers strictly sequential, tracking who has paid and who is two weeks overdue, and issuing proper credit notes somehow always turns into a Friday-afternoon chore.
+
+**BillCraft** is a straightforward, local desktop invoicing app built for freelancers and small teams. You pick a customer, add your line items or approved billable hours, and BillCraft generates a clean, legally formatted invoice with automatic numbering, tax calculation, and clear payment terms.
+
+It keeps an honest ledger of drafts, sent invoices, paid invoices, and polite payment reminders — and when an invoice is paid or finalized, it hands the numbers straight over to your bookkeeping app so you never have to type the same invoice twice.
+
+**What BillCraft deliberately does not do:** It never emails a customer or sends a dunning letter automatically without your review, and it does not touch your bank account directly.
+
+---
+
+## Part 2: Engineering & Acceptance Specification
+
 Status 13 November 2026. This file is the PRD. The fleet page that graded the app A- is an assessment, and that grade is withdrawn.
 
 ## What it does
