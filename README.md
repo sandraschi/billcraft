@@ -72,3 +72,7 @@ Installs the Windows app and the CLI (Start Menu shortcut, CLI on the user PATH)
 ## License
 
 MIT OR Apache-2.0
+
+## Product Requirements
+
+- [Product Requirements Document (PRD)](docs/PRD.md) — plain-language overview (Part 1) and engineering specification (Part 2).
