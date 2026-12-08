@@ -1,0 +1,102 @@
+# Deutsch (de) catalog for BillCraft (billcraft-app).
+# Columns, separated by a TAB:  context <TAB> English source text <TAB> translation
+#   context  usually empty. `{name}` placeholders must appear in both columns (in any order).
+#   escapes  \n  \t  \\  inside a column.
+# Same format as storytold/craft-i18n; read by craft_biz_ui::catalog.
+	draft	Entwurf
+	issued	ausgestellt
+	paid	bezahlt
+	overdue	überfällig
+	canceled	storniert
+	ebInterface export failed smoke verification	ebInterface-Export hat die Smoke-Prüfung nicht bestanden
+	Refreshed.	Aktualisiert.
+	Loaded {n} Northwind Traders demo invoices. Each note says DEMO.	{n} Demo-Rechnungen von Northwind Traders geladen. Jede Notiz enthält DEMO.
+	Inbox: {events} events, {drafts} draft invoices.	Eingang: {events} Ereignisse, {drafts} Rechnungsentwürfe.
+	Invoice number, customer name, and email are required.	Rechnungsnummer, Kundenname und E-Mail sind erforderlich.
+	Invoice {id} created. Add a line on the right.	Rechnung {id} angelegt. Fügen Sie rechts eine Zeile hinzu.
+	Create or select an invoice first.	Legen Sie zuerst eine Rechnung an oder wählen Sie eine aus.
+	A line needs a description.	Eine Zeile braucht eine Beschreibung.
+	Unit price must be zero or more. Use 150,00.	Der Einzelpreis muss null oder mehr sein. Schreibweise: 150,00.
+	Unit price: {error}. Use 150,00.	Einzelpreis: {error}. Schreibweise: 150,00.
+	Line added to {id}.	Zeile zu {id} hinzugefügt.
+	Subscription id, customer id, and plan are required.	Abo-Id, Kunden-Id und Tarif sind erforderlich.
+	Interval months must be a positive whole number.	Das Intervall in Monaten muss eine positive ganze Zahl sein.
+	Subscription amount must be a positive amount such as 49,00.	Der Abo-Betrag muss positiv sein, zum Beispiel 49,00.
+	Subscription {id} created.	Abo {id} angelegt.
+	{title} is in the panel below. Nothing was sent.	{title} steht im Bereich unten. Es wurde nichts gesendet.
+	Your company name is required for XRechnung.	Für XRechnung ist Ihr Firmenname erforderlich.
+	XRechnung needs the buyer street and a buyer reference.	XRechnung braucht die Straße des Käufers und eine Käuferreferenz.
+	Select an invoice first.	Wählen Sie zuerst eine Rechnung aus.
+	Number	Nummer
+	Customer	Kunde
+	Email	E-Mail
+	Create invoice	Rechnung anlegen
+	Load Northwind demo	Northwind-Demo laden
+	All	Alle
+	Draft	Entwurf
+	Issued	Ausgestellt
+	Paid	Bezahlt
+	Overdue	Überfällig
+	No Invoices Found	Keine Rechnungen gefunden
+	Create a new invoice or click 'Load Northwind demo' to populate sample Austrian & EU invoices.	Legen Sie eine neue Rechnung an oder laden Sie mit 'Northwind-Demo laden' Beispielrechnungen aus Österreich und der EU.
+	Due	Fällig
+	Gross	Brutto
+	{status} [hold]	{status} [Sperre]
+	Open	Öffnen
+	Create an invoice or load the Northwind demo to use the board.	Legen Sie eine Rechnung an oder laden Sie die Northwind-Demo, um das Board zu nutzen.
+	Due {date}	Fällig {date}
+	Legal hold active	Löschsperre aktiv
+	{card} moved to {to}.	{card} nach {to} verschoben.
+	Create an invoice on the left. Its lines and exports show up here.	Legen Sie links eine Rechnung an. Ihre Zeilen und Exporte erscheinen hier.
+	That invoice is no longer in the file.	Diese Rechnung ist nicht mehr in der Datei.
+	Invoice {id}	Rechnung {id}
+	{status}  due {date}  {amount}	{status}  fällig {date}  {amount}
+	Net {net}   USt {tax}	Netto {net}   USt {tax}
+	Actor	Bearbeiter
+	Reason	Grund
+	{id} updated.	{id} aktualisiert.
+	Lines	Zeilen
+	No lines yet.	Noch keine Zeilen.
+	Description	Beschreibung
+	Qty	Menge
+	Price	Preis
+	Add line	Zeile hinzufügen
+	Price is Austrian: 150,00 or 1.250,50.	Preise in österreichischer Schreibweise: 150,00 oder 1.250,50.
+	Issue	Ausstellen
+	{id} issued.	{id} ausgestellt.
+	Mark paid	Als bezahlt markieren
+	{id} marked paid.	{id} als bezahlt markiert.
+	Flag overdue	Als überfällig kennzeichnen
+	{id} flagged overdue.	{id} als überfällig gekennzeichnet.
+	Buyer address for XRechnung	Käuferadresse für XRechnung
+	Street	Straße
+	City	Ort
+	Postcode	PLZ
+	Country	Land
+	Buyer ref	Käuferreferenz
+	Scheme	Schema
+	Peppol id	Peppol-Id
+	SEPA debit	SEPA-Lastschrift
+	Send on Peppol	Über Peppol senden
+	Creditor	Gläubiger
+	Creditor id	Gläubiger-Id
+	Your company (saved for XRechnung)	Ihre Firma (für XRechnung gespeichert)
+	VAT id	UID-Nummer
+	Phone	Telefon
+	Scheme is the ISO 6523 code, such as 9930. The id is the participant, not the email.	Das Schema ist der ISO-6523-Code, zum Beispiel 9930. Die Id ist der Teilnehmer, nicht die E-Mail-Adresse.
+	Save company	Firma speichern
+	Subscriptions	Abos
+	{id}  {customer}  {plan}  every {months} mo  {amount}	{id}  {customer}  {plan}  alle {months} Mon.  {amount}
+	Plan	Tarif
+	Months	Monate
+	Amount	Betrag
+	Create subscription	Abo anlegen
+	{n} invoices	{n} Rechnungen
+	Settled	Beglichen
+	Action needed	Handlung nötig
+	All clear	Alles erledigt
+	{n} subscriptions	{n} Abos
+	quantity is not a number	Menge ist keine Zahl
+	quantity must be greater than zero	Menge muss größer als null sein
+	tax percent is not a number	Steuersatz ist keine Zahl
+	tax percent must be between 0 and 100	Steuersatz muss zwischen 0 und 100 liegen

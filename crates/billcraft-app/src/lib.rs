@@ -13,6 +13,35 @@ use craft_biz_ui::theme::{self, tokens, Tone};
 use craft_biz_ui::widgets;
 use eframe::egui::{self, RichText};
 use std::path::PathBuf;
+use std::sync::LazyLock;
+
+/// BillCraft's German catalog (English is the key; craft-i18n format).
+static DE: LazyLock<craft_biz_ui::catalog::Catalog> =
+    LazyLock::new(|| craft_biz_ui::catalog::Catalog::german(include_str!("../i18n/de.tsv")));
+
+/// `en` in the selected language.
+fn tr(en: &'static str) -> &'static str {
+    DE.tr(en)
+}
+
+/// An invoice status word (draft, issued, paid, overdue, canceled) in the
+/// selected language.
+fn tr_status(status: &str) -> String {
+    match status {
+        "draft" => tr("draft"),
+        "issued" => tr("issued"),
+        "paid" => tr("paid"),
+        "overdue" => tr("overdue"),
+        "canceled" => tr("canceled"),
+        other => other,
+    }
+    .to_string()
+}
+
+/// `en` in the selected language with its `{name}` placeholders filled.
+fn trf(en: &str, args: &[(&str, &dyn std::fmt::Display)]) -> String {
+    DE.trf(en, args)
+}
 
 pub fn resolve_db(path: Option<PathBuf>) -> PathBuf {
     if let Some(p) = path {
@@ -77,7 +106,7 @@ pub fn run_smoke_checks() -> Result<(), Box<dyn std::error::Error>> {
     store.add_item(&inv.id, "Cloud Maintenance", 5.0, 10000, 0.20)?;
     let eb = store.export_ebinterface(&inv.id)?;
     if !eb.contains("SMOKE-001") {
-        return Err("ebInterface export failed smoke verification".into());
+        return Err(tr("ebInterface export failed smoke verification").into());
     }
     bookend::smoke("BillCraft", env!("CARGO_PKG_VERSION"), "invoices")?;
     println!("smoke: ok (billcraft-app)");
@@ -160,6 +189,7 @@ impl BillCraftApp {
 
     pub fn set_lang_de(&mut self, de: bool) {
         self.lang_de = de;
+        craft_biz_ui::catalog::set_german(de);
     }
 
     pub fn render_embedded(&mut self, ui: &mut egui::Ui) {
@@ -276,11 +306,12 @@ impl BillCraftApp {
         }
         if let Some(lang_de) = change.lang_de {
             self.lang_de = lang_de;
+            craft_biz_ui::catalog::set_german(lang_de);
         }
         match change.action.as_deref() {
             Some("app.refresh") => {
                 self.refresh();
-                self.notice = "Refreshed.".into();
+                self.notice = tr("Refreshed.").into();
             }
             Some("app.demo") => self.load_demo(),
             Some("app.drain") => self.drain_inbox(),
@@ -351,8 +382,10 @@ impl BillCraftApp {
     fn load_demo(&mut self) {
         match self.service.store().seed_northwind_demo() {
             Ok(n) => {
-                self.notice =
-                    format!("Loaded {n} Northwind Traders demo invoices. Each note says DEMO.");
+                self.notice = trf(
+                    "Loaded {n} Northwind Traders demo invoices. Each note says DEMO.",
+                    &[("n", &n)],
+                );
                 self.load_seller();
                 let first = self
                     .service
@@ -376,10 +409,12 @@ impl BillCraftApp {
     fn drain_inbox(&mut self) {
         match self.service.drain_inbox() {
             Ok(s) => {
-                self.notice = format!(
-                    "Inbox: {} events, {} draft invoices.",
-                    s.processed,
-                    s.created_invoices.len()
+                self.notice = trf(
+                    "Inbox: {events} events, {drafts} draft invoices.",
+                    &[
+                        ("events", &s.processed),
+                        ("drafts", &s.created_invoices.len()),
+                    ],
                 );
                 self.refresh();
             }
@@ -392,7 +427,7 @@ impl BillCraftApp {
         let name = self.draft_name.trim().to_string();
         let email = self.draft_email.trim().to_string();
         if id.is_empty() || name.is_empty() || email.is_empty() {
-            self.notice = "Invoice number, customer name, and email are required.".into();
+            self.notice = tr("Invoice number, customer name, and email are required.").into();
             return;
         }
         let today = Local::now().date_naive();
@@ -412,7 +447,10 @@ impl BillCraftApp {
             None,
         ) {
             Ok(_) => {
-                self.notice = format!("Invoice {id} created. Add a line on the right.");
+                self.notice = trf(
+                    "Invoice {id} created. Add a line on the right.",
+                    &[("id", &id)],
+                );
                 self.draft_number.clear();
                 self.draft_name.clear();
                 self.draft_email.clear();
@@ -426,12 +464,12 @@ impl BillCraftApp {
 
     fn add_line(&mut self) {
         let Some(id) = self.selected_invoice.clone() else {
-            self.notice = "Create or select an invoice first.".into();
+            self.notice = tr("Create or select an invoice first.").into();
             return;
         };
         let desc = self.line_desc.trim().to_string();
         if desc.is_empty() {
-            self.notice = "A line needs a description.".into();
+            self.notice = tr("A line needs a description.").into();
             return;
         }
         let qty = match parse_qty(&self.line_qty) {
@@ -444,11 +482,11 @@ impl BillCraftApp {
         let cents = match Money::parse_de(&self.line_price) {
             Ok(m) if m.cents() >= 0 => m.cents(),
             Ok(_) => {
-                self.notice = "Unit price must be zero or more. Use 150,00.".into();
+                self.notice = tr("Unit price must be zero or more. Use 150,00.").into();
                 return;
             }
             Err(e) => {
-                self.notice = format!("Unit price: {e}. Use 150,00.");
+                self.notice = trf("Unit price: {error}. Use 150,00.", &[("error", &e)]);
                 return;
             }
         };
@@ -461,7 +499,7 @@ impl BillCraftApp {
         };
         match self.service.store().add_item(&id, &desc, qty, cents, tax) {
             Ok(_) => {
-                self.notice = format!("Line added to {id}.");
+                self.notice = trf("Line added to {id}.", &[("id", &id)]);
                 self.line_desc.clear();
                 self.refresh();
             }
@@ -474,20 +512,21 @@ impl BillCraftApp {
         let customer = self.sub_customer.trim().to_string();
         let plan = self.sub_plan.trim().to_string();
         if id.is_empty() || customer.is_empty() || plan.is_empty() {
-            self.notice = "Subscription id, customer id, and plan are required.".into();
+            self.notice = tr("Subscription id, customer id, and plan are required.").into();
             return;
         }
         let months: i32 = match self.sub_months.trim().parse() {
             Ok(m) if m > 0 => m,
             _ => {
-                self.notice = "Interval months must be a positive whole number.".into();
+                self.notice = tr("Interval months must be a positive whole number.").into();
                 return;
             }
         };
         let cents = match Money::parse_de(&self.sub_price) {
             Ok(m) if m.cents() > 0 => m.cents(),
             _ => {
-                self.notice = "Subscription amount must be a positive amount such as 49,00.".into();
+                self.notice =
+                    tr("Subscription amount must be a positive amount such as 49,00.").into();
                 return;
             }
         };
@@ -498,7 +537,7 @@ impl BillCraftApp {
             .create_subscription(&id, &customer, &plan, months, cents, today)
         {
             Ok(_) => {
-                self.notice = format!("Subscription {id} created.");
+                self.notice = trf("Subscription {id} created.", &[("id", &id)]);
                 self.sub_id.clear();
                 self.sub_plan.clear();
                 self.refresh();
@@ -512,7 +551,10 @@ impl BillCraftApp {
             Ok(xml) => {
                 self.preview_title = title.to_string();
                 self.preview = Some(xml);
-                self.notice = format!("{title} is in the panel below. Nothing was sent.");
+                self.notice = trf(
+                    "{title} is in the panel below. Nothing was sent.",
+                    &[("title", &title)],
+                );
             }
             Err(e) => {
                 self.preview = None;
@@ -523,7 +565,7 @@ impl BillCraftApp {
 
     fn save_seller(&mut self) -> Result<(), String> {
         if self.seller_name.trim().is_empty() {
-            return Err("Your company name is required for XRechnung.".into());
+            return Err(tr("Your company name is required for XRechnung.").into());
         }
         let party = XrParty {
             name: self.seller_name.trim().to_string(),
@@ -552,7 +594,7 @@ impl BillCraftApp {
             .get_invoice(id)
             .map_err(|e| e.to_string())?;
         if self.buyer_street.trim().is_empty() || self.buyer_ref.trim().is_empty() {
-            return Err("XRechnung needs the buyer street and a buyer reference.".into());
+            return Err(tr("XRechnung needs the buyer street and a buyer reference.").into());
         }
         let party = XrParty {
             name: inv.customer_name,
@@ -576,7 +618,7 @@ impl BillCraftApp {
 
     fn send_peppol(&mut self) {
         let Some(id) = self.selected_invoice.clone() else {
-            self.notice = "Select an invoice first.".into();
+            self.notice = tr("Select an invoice first.").into();
             return;
         };
         if let Err(e) = self.save_seller() {
@@ -602,7 +644,7 @@ impl BillCraftApp {
 
     fn export_xrechnung(&mut self) {
         let Some(id) = self.selected_invoice.clone() else {
-            self.notice = "Select an invoice first.".into();
+            self.notice = tr("Select an invoice first.").into();
             return;
         };
         if let Err(e) = self.save_seller() {
@@ -619,7 +661,7 @@ impl BillCraftApp {
 
     fn export_ebinterface(&mut self) {
         let Some(id) = self.selected_invoice.clone() else {
-            self.notice = "Select an invoice first.".into();
+            self.notice = tr("Select an invoice first.").into();
             return;
         };
         let xml = self.service.store().export_ebinterface(&id);
@@ -628,7 +670,7 @@ impl BillCraftApp {
 
     fn export_sepa(&mut self) {
         let Some(id) = self.selected_invoice.clone() else {
-            self.notice = "Select an invoice first.".into();
+            self.notice = tr("Select an invoice first.").into();
             return;
         };
         let name = self.sepa_name.clone();
@@ -645,17 +687,17 @@ impl BillCraftApp {
     fn paint_create(&mut self, ui: &mut egui::Ui) {
         ui.heading(bookend::t(self.lang_de, "Neue Rechnung", "New invoice"));
         ui.horizontal_wrapped(|ui| {
-            labeled(ui, "Number", &mut self.draft_number, 100.0);
-            labeled(ui, "Customer", &mut self.draft_name, 140.0);
-            labeled(ui, "Email", &mut self.draft_email, 160.0);
+            labeled(ui, tr("Number"), &mut self.draft_number, 100.0);
+            labeled(ui, tr("Customer"), &mut self.draft_name, 140.0);
+            labeled(ui, tr("Email"), &mut self.draft_email, 160.0);
         });
         ui.horizontal_wrapped(|ui| {
             labeled(ui, "IBAN", &mut self.draft_iban, 190.0);
             labeled(ui, "BIC", &mut self.draft_bic, 100.0);
-            if ui.button("Create invoice").clicked() {
+            if ui.button(tr("Create invoice")).clicked() {
                 self.create_invoice();
             }
-            if ui.button("Load Northwind demo").clicked() {
+            if ui.button(tr("Load Northwind demo")).clicked() {
                 self.load_demo();
             }
         });
@@ -671,17 +713,17 @@ impl BillCraftApp {
                     self.refresh();
                 }
             };
-            fbtn(ui, None, "All");
-            fbtn(ui, Some(InvoiceStatus::Draft), "Draft");
-            fbtn(ui, Some(InvoiceStatus::Issued), "Issued");
-            fbtn(ui, Some(InvoiceStatus::Paid), "Paid");
-            fbtn(ui, Some(InvoiceStatus::Overdue), "Overdue");
+            fbtn(ui, None, tr("All"));
+            fbtn(ui, Some(InvoiceStatus::Draft), tr("Draft"));
+            fbtn(ui, Some(InvoiceStatus::Issued), tr("Issued"));
+            fbtn(ui, Some(InvoiceStatus::Paid), tr("Paid"));
+            fbtn(ui, Some(InvoiceStatus::Overdue), tr("Overdue"));
         });
         if self.invoices.is_empty() {
             widgets::empty_state(
                 ui,
-                "No Invoices Found",
-                "Create a new invoice or click 'Load Northwind demo' to populate sample Austrian & EU invoices.",
+                tr("No Invoices Found"),
+                tr("Create a new invoice or click 'Load Northwind demo' to populate sample Austrian & EU invoices."),
             );
             return;
         }
@@ -693,11 +735,11 @@ impl BillCraftApp {
                     .striped(true)
                     .min_col_width(68.0)
                     .show(ui, |ui| {
-                        ui.label(RichText::new("Number").strong());
-                        ui.label(RichText::new("Customer").strong());
-                        ui.label(RichText::new("Status").strong());
-                        ui.label(RichText::new("Due").strong());
-                        ui.label(RichText::new("Gross").strong());
+                        ui.label(RichText::new(tr("Number")).strong());
+                        ui.label(RichText::new(tr("Customer")).strong());
+                        ui.label(RichText::new(tr("Status")).strong());
+                        ui.label(RichText::new(tr("Due")).strong());
+                        ui.label(RichText::new(tr("Gross")).strong());
                         ui.label("");
                         ui.end_row();
                         let mut select_inv = None;
@@ -708,20 +750,24 @@ impl BillCraftApp {
                             }
                             ui.label(&inv.customer_name);
                             let (tone, st_txt) = match inv.status {
-                                InvoiceStatus::Paid => (Tone::Ok, "paid"),
-                                InvoiceStatus::Issued => (Tone::Info, "issued"),
-                                InvoiceStatus::Overdue => (Tone::Danger, "overdue"),
-                                InvoiceStatus::Draft => (Tone::Warn, "draft"),
-                                InvoiceStatus::Canceled => (Tone::Danger, "canceled"),
+                                InvoiceStatus::Paid => (Tone::Ok, tr("paid")),
+                                InvoiceStatus::Issued => (Tone::Info, tr("issued")),
+                                InvoiceStatus::Overdue => (Tone::Danger, tr("overdue")),
+                                InvoiceStatus::Draft => (Tone::Warn, tr("draft")),
+                                InvoiceStatus::Canceled => (Tone::Danger, tr("canceled")),
                             };
                             if inv.legal_hold {
-                                widgets::pill(ui, &format!("{st_txt} [hold]"), Tone::Danger);
+                                widgets::pill(
+                                    ui,
+                                    &trf("{status} [hold]", &[("status", &st_txt)]),
+                                    Tone::Danger,
+                                );
                             } else {
                                 widgets::pill(ui, st_txt, tone);
                             }
                             ui.label(inv.due_date.to_string());
                             ui.label(Money::from_cents(inv.gross_cents).format_eur());
-                            if ui.button("Open").clicked() {
+                            if ui.button(tr("Open")).clicked() {
                                 select_inv = Some(inv.id.clone());
                             }
                             ui.end_row();
@@ -742,16 +788,16 @@ impl BillCraftApp {
         if self.invoices.is_empty() {
             widgets::empty_state(
                 ui,
-                "No Invoices Found",
-                "Create an invoice or load the Northwind demo to use the board.",
+                tr("No Invoices Found"),
+                tr("Create an invoice or load the Northwind demo to use the board."),
             );
             return;
         }
         let columns = vec![
-            Column::new("draft", "Draft", Tone::Warn),
-            Column::new("issued", "Issued", Tone::Info),
-            Column::new("paid", "Paid", Tone::Ok),
-            Column::new("overdue", "Overdue", Tone::Danger),
+            Column::new("draft", tr("Draft"), Tone::Warn),
+            Column::new("issued", tr("Issued"), Tone::Info),
+            Column::new("paid", tr("Paid"), Tone::Ok),
+            Column::new("overdue", tr("Overdue"), Tone::Danger),
         ];
         let cards: Vec<Card> = self
             .invoices
@@ -775,8 +821,8 @@ impl BillCraftApp {
                     accent,
                     badge: Some((Money::from_cents(inv.gross_cents).format_eur(), accent)),
                     assignee: None,
-                    meta: vec![format!("Due {}", inv.due_date)],
-                    blocked: inv.legal_hold.then(|| "Legal hold active".into()),
+                    meta: vec![trf("Due {date}", &[("date", &inv.due_date)])],
+                    blocked: inv.legal_hold.then(|| tr("Legal hold active").into()),
                     done: inv.status == InvoiceStatus::Paid,
                 }
             })
@@ -796,7 +842,10 @@ impl BillCraftApp {
                         _ => Ok(()),
                     };
                     self.notice = match res {
-                        Ok(()) => format!("{card} moved to {to}."),
+                        Ok(()) => trf(
+                            "{card} moved to {to}.",
+                            &[("card", &card), ("to", &tr_status(&to))],
+                        ),
                         Err(e) => e.to_string(),
                     };
                     self.refresh();
@@ -809,25 +858,31 @@ impl BillCraftApp {
     fn paint_detail(&mut self, ui: &mut egui::Ui) {
         let Some(id) = self.selected_invoice.clone() else {
             ui.heading(bookend::t(self.lang_de, "Rechnung", "Invoice"));
-            ui.label("Create an invoice on the left. Its lines and exports show up here.");
+            ui.label(tr(
+                "Create an invoice on the left. Its lines and exports show up here.",
+            ));
             return;
         };
         let Ok(inv) = self.service.store().get_invoice(&id) else {
-            ui.label("That invoice is no longer in the file.");
+            ui.label(tr("That invoice is no longer in the file."));
             return;
         };
-        ui.heading(format!("Invoice {id}"));
+        ui.heading(trf("Invoice {id}", &[("id", &id)]));
         ui.label(format!("{} <{}>", inv.customer_name, inv.customer_email));
-        ui.label(format!(
-            "{}  due {}  {}",
-            inv.status.as_str(),
-            inv.due_date,
-            Money::from_cents(inv.gross_cents).format_eur()
+        ui.label(trf(
+            "{status}  due {date}  {amount}",
+            &[
+                ("status", &tr_status(inv.status.as_str())),
+                ("date", &inv.due_date),
+                ("amount", &Money::from_cents(inv.gross_cents).format_eur()),
+            ],
         ));
-        ui.label(format!(
-            "Net {}   USt {}",
-            Money::from_cents(inv.net_cents).format_eur(),
-            Money::from_cents(inv.tax_cents).format_eur()
+        ui.label(trf(
+            "Net {net}   USt {tax}",
+            &[
+                ("net", &Money::from_cents(inv.net_cents).format_eur()),
+                ("tax", &Money::from_cents(inv.tax_cents).format_eur()),
+            ],
         ));
         if let Some(note) = &inv.notes {
             ui.label(note);
@@ -866,8 +921,8 @@ impl BillCraftApp {
         }
         if self.holding {
             ui.horizontal(|ui| {
-                labeled(ui, "Actor", &mut self.hold_actor, 120.0);
-                labeled(ui, "Reason", &mut self.hold_reason, 160.0);
+                labeled(ui, tr("Actor"), &mut self.hold_actor, 120.0);
+                labeled(ui, tr("Reason"), &mut self.hold_reason, 160.0);
                 let ready =
                     !self.hold_actor.trim().is_empty() && !self.hold_reason.trim().is_empty();
                 if ui
@@ -895,7 +950,7 @@ impl BillCraftApp {
                         )
                     };
                     self.notice = match result {
-                        Ok(_) => format!("{id} updated."),
+                        Ok(_) => trf("{id} updated.", &[("id", &id)]),
                         Err(e) => e.to_string(),
                     };
                     self.holding = false;
@@ -904,9 +959,9 @@ impl BillCraftApp {
             });
         }
         ui.separator();
-        ui.label(RichText::new("Lines").strong());
+        ui.label(RichText::new(tr("Lines")).strong());
         if self.items.is_empty() {
-            ui.label("No lines yet.");
+            ui.label(tr("No lines yet."));
         }
         for item in &self.items {
             ui.label(format!(
@@ -919,52 +974,52 @@ impl BillCraftApp {
             ));
         }
         ui.horizontal_wrapped(|ui| {
-            labeled(ui, "Description", &mut self.line_desc, 120.0);
-            labeled(ui, "Qty", &mut self.line_qty, 40.0);
-            labeled(ui, "Price", &mut self.line_price, 68.0);
-            labeled(ui, "USt %", &mut self.line_tax, 36.0);
-            if ui.button("Add line").clicked() {
+            labeled(ui, tr("Description"), &mut self.line_desc, 120.0);
+            labeled(ui, tr("Qty"), &mut self.line_qty, 40.0);
+            labeled(ui, tr("Price"), &mut self.line_price, 68.0);
+            labeled(ui, tr("USt %"), &mut self.line_tax, 36.0);
+            if ui.button(tr("Add line")).clicked() {
                 self.add_line();
             }
         });
-        ui.label("Price is Austrian: 150,00 or 1.250,50.");
+        ui.label(tr("Price is Austrian: 150,00 or 1.250,50."));
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Issue").clicked() {
+            if ui.button(tr("Issue")).clicked() {
                 self.notice = match self.service.issue_invoice(&id) {
-                    Ok(_) => format!("{id} issued."),
+                    Ok(_) => trf("{id} issued.", &[("id", &id)]),
                     Err(e) => e.to_string(),
                 };
                 self.refresh();
             }
-            if ui.button("Mark paid").clicked() {
+            if ui.button(tr("Mark paid")).clicked() {
                 self.notice = match self.service.mark_paid(&id) {
-                    Ok(_) => format!("{id} marked paid."),
+                    Ok(_) => trf("{id} marked paid.", &[("id", &id)]),
                     Err(e) => e.to_string(),
                 };
                 self.refresh();
             }
-            if ui.button("Flag overdue").clicked() {
+            if ui.button(tr("Flag overdue")).clicked() {
                 self.notice = match self.service.flag_overdue(&id) {
-                    Ok(_) => format!("{id} flagged overdue."),
+                    Ok(_) => trf("{id} flagged overdue.", &[("id", &id)]),
                     Err(e) => e.to_string(),
                 };
                 self.refresh();
             }
         });
         ui.separator();
-        ui.label(RichText::new("Buyer address for XRechnung").strong());
+        ui.label(RichText::new(tr("Buyer address for XRechnung")).strong());
         ui.horizontal_wrapped(|ui| {
-            labeled(ui, "Street", &mut self.buyer_street, 130.0);
-            labeled(ui, "City", &mut self.buyer_city, 90.0);
+            labeled(ui, tr("Street"), &mut self.buyer_street, 130.0);
+            labeled(ui, tr("City"), &mut self.buyer_city, 90.0);
         });
         ui.horizontal_wrapped(|ui| {
-            labeled(ui, "Postcode", &mut self.buyer_postcode, 64.0);
-            labeled(ui, "Country", &mut self.buyer_country, 38.0);
-            labeled(ui, "Buyer ref", &mut self.buyer_ref, 110.0);
+            labeled(ui, tr("Postcode"), &mut self.buyer_postcode, 64.0);
+            labeled(ui, tr("Country"), &mut self.buyer_country, 38.0);
+            labeled(ui, tr("Buyer ref"), &mut self.buyer_ref, 110.0);
         });
         ui.horizontal_wrapped(|ui| {
-            labeled(ui, "Scheme", &mut self.buyer_scheme, 48.0);
-            labeled(ui, "Peppol id", &mut self.buyer_peppol, 140.0);
+            labeled(ui, tr("Scheme"), &mut self.buyer_scheme, 48.0);
+            labeled(ui, tr("Peppol id"), &mut self.buyer_peppol, 140.0);
         });
         ui.horizontal_wrapped(|ui| {
             if ui.button("ebInterface").clicked() {
@@ -973,50 +1028,50 @@ impl BillCraftApp {
             if ui.button("XRechnung").clicked() {
                 self.export_xrechnung();
             }
-            if ui.button("SEPA debit").clicked() {
+            if ui.button(tr("SEPA debit")).clicked() {
                 self.export_sepa();
             }
-            if ui.button("Send on Peppol").clicked() {
+            if ui.button(tr("Send on Peppol")).clicked() {
                 self.send_peppol();
             }
         });
         ui.horizontal_wrapped(|ui| {
-            labeled(ui, "Creditor", &mut self.sepa_name, 110.0);
+            labeled(ui, tr("Creditor"), &mut self.sepa_name, 110.0);
             labeled(ui, "IBAN", &mut self.sepa_iban, 150.0);
         });
         ui.horizontal_wrapped(|ui| {
             labeled(ui, "BIC", &mut self.sepa_bic, 85.0);
-            labeled(ui, "Creditor id", &mut self.sepa_id, 140.0);
+            labeled(ui, tr("Creditor id"), &mut self.sepa_id, 140.0);
         });
     }
 
     fn paint_company(&mut self, ui: &mut egui::Ui) {
-        egui::CollapsingHeader::new("Your company (saved for XRechnung)")
+        egui::CollapsingHeader::new(tr("Your company (saved for XRechnung)"))
             .default_open(self.seller_name.is_empty())
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    labeled(ui, "Name", &mut self.seller_name, 150.0);
-                    labeled(ui, "Email", &mut self.seller_email, 150.0);
+                    labeled(ui, tr("Name"), &mut self.seller_name, 150.0);
+                    labeled(ui, tr("Email"), &mut self.seller_email, 150.0);
                 });
                 ui.horizontal(|ui| {
-                    labeled(ui, "Street", &mut self.seller_street, 150.0);
-                    labeled(ui, "City", &mut self.seller_city, 100.0);
+                    labeled(ui, tr("Street"), &mut self.seller_street, 150.0);
+                    labeled(ui, tr("City"), &mut self.seller_city, 100.0);
                 });
                 ui.horizontal(|ui| {
-                    labeled(ui, "Postcode", &mut self.seller_postcode, 70.0);
-                    labeled(ui, "Country", &mut self.seller_country, 40.0);
+                    labeled(ui, tr("Postcode"), &mut self.seller_postcode, 70.0);
+                    labeled(ui, tr("Country"), &mut self.seller_country, 40.0);
                 });
                 ui.horizontal(|ui| {
-                    labeled(ui, "VAT id", &mut self.seller_vat, 110.0);
-                    labeled(ui, "Phone", &mut self.seller_phone, 110.0);
+                    labeled(ui, tr("VAT id"), &mut self.seller_vat, 110.0);
+                    labeled(ui, tr("Phone"), &mut self.seller_phone, 110.0);
                 });
                 labeled(ui, "IBAN", &mut self.seller_iban, 220.0);
                 ui.horizontal(|ui| {
-                    labeled(ui, "Scheme", &mut self.seller_scheme, 50.0);
-                    labeled(ui, "Peppol id", &mut self.seller_peppol, 160.0);
+                    labeled(ui, tr("Scheme"), &mut self.seller_scheme, 50.0);
+                    labeled(ui, tr("Peppol id"), &mut self.seller_peppol, 160.0);
                 });
-                ui.label("Scheme is the ISO 6523 code, such as 9930. The id is the participant, not the email.");
-                if ui.button("Save company").clicked() {
+                ui.label(tr("Scheme is the ISO 6523 code, such as 9930. The id is the participant, not the email."));
+                if ui.button(tr("Save company")).clicked() {
                     self.notice = match self.save_seller() {
                         Ok(()) => "Company saved.".into(),
                         Err(e) => e,
@@ -1026,26 +1081,28 @@ impl BillCraftApp {
     }
 
     fn paint_subscriptions(&mut self, ui: &mut egui::Ui) {
-        egui::CollapsingHeader::new("Subscriptions").show(ui, |ui| {
+        egui::CollapsingHeader::new(tr("Subscriptions")).show(ui, |ui| {
             for s in &self.subs {
-                ui.label(format!(
-                    "{}  {}  {}  every {} mo  {}",
-                    s.id,
-                    s.customer_id,
-                    s.plan_name,
-                    s.interval_months,
-                    Money::from_cents(s.amount_cents).format_eur()
+                ui.label(trf(
+                    "{id}  {customer}  {plan}  every {months} mo  {amount}",
+                    &[
+                        ("id", &s.id),
+                        ("customer", &s.customer_id),
+                        ("plan", &s.plan_name),
+                        ("months", &s.interval_months),
+                        ("amount", &Money::from_cents(s.amount_cents).format_eur()),
+                    ],
                 ));
             }
             ui.horizontal(|ui| {
-                labeled(ui, "Id", &mut self.sub_id, 80.0);
-                labeled(ui, "Customer", &mut self.sub_customer, 80.0);
-                labeled(ui, "Plan", &mut self.sub_plan, 80.0);
+                labeled(ui, tr("Id"), &mut self.sub_id, 80.0);
+                labeled(ui, tr("Customer"), &mut self.sub_customer, 80.0);
+                labeled(ui, tr("Plan"), &mut self.sub_plan, 80.0);
             });
             ui.horizontal(|ui| {
-                labeled(ui, "Months", &mut self.sub_months, 40.0);
-                labeled(ui, "Amount", &mut self.sub_price, 70.0);
-                if ui.button("Create subscription").clicked() {
+                labeled(ui, tr("Months"), &mut self.sub_months, 40.0);
+                labeled(ui, tr("Amount"), &mut self.sub_price, 70.0);
+                if ui.button(tr("Create subscription")).clicked() {
                     self.create_subscription();
                 }
             });
@@ -1063,6 +1120,7 @@ impl eframe::App for BillApp {
 
 impl BillApp {
     fn render_body(&mut self, ui: &mut egui::Ui, standalone: bool) {
+        craft_biz_ui::catalog::set_german(self.lang_de);
         let accent = tokens(self.dark).accent;
         ui.horizontal(|ui| {
             ui.heading(RichText::new("BillCraft").strong().color(accent));
@@ -1098,7 +1156,7 @@ impl BillApp {
                 bookend::t(self.lang_de, "Fakturiert", "Invoiced"),
                 &Money::from_cents(self.stats.total_gross_cents).format_eur(),
                 Some((
-                    &format!("{} invoices", self.stats.total_invoices),
+                    &trf("{n} invoices", &[("n", &self.stats.total_invoices)]),
                     Tone::Info,
                 )),
             );
@@ -1106,7 +1164,7 @@ impl BillApp {
                 ui,
                 bookend::t(self.lang_de, "Bezahlt", "Paid"),
                 &Money::from_cents(self.stats.paid_gross_cents).format_eur(),
-                Some(("Settled", Tone::Ok)),
+                Some((tr("Settled"), Tone::Ok)),
             );
             widgets::kpi(
                 ui,
@@ -1114,9 +1172,9 @@ impl BillApp {
                 &Money::from_cents(self.stats.overdue_gross_cents).format_eur(),
                 Some((
                     if self.stats.overdue_gross_cents > 0 {
-                        "Action needed"
+                        tr("Action needed")
                     } else {
-                        "All clear"
+                        tr("All clear")
                     },
                     if self.stats.overdue_gross_cents > 0 {
                         Tone::Danger
@@ -1129,7 +1187,10 @@ impl BillApp {
                 ui,
                 "MRR",
                 &Money::from_cents(self.stats.mrr_cents).format_eur(),
-                Some((&format!("{} subscriptions", self.subs.len()), Tone::Info)),
+                Some((
+                    &trf("{n} subscriptions", &[("n", &self.subs.len())]),
+                    Tone::Info,
+                )),
             );
         });
         ui.add_space(4.0);
@@ -1162,7 +1223,7 @@ impl BillApp {
             {
                 self.show_create = !self.show_create;
             }
-            if ui.button("Load Northwind demo").clicked() {
+            if ui.button(tr("Load Northwind demo")).clicked() {
                 self.load_demo();
             }
         });
@@ -1275,9 +1336,9 @@ fn parse_qty(raw: &str) -> Result<f64, String> {
         .trim()
         .replace(',', ".")
         .parse()
-        .map_err(|_| "quantity is not a number".to_string())?;
+        .map_err(|_| tr("quantity is not a number").to_string())?;
     if !q.is_finite() || q <= 0.0 {
-        return Err("quantity must be greater than zero".into());
+        return Err(tr("quantity must be greater than zero").into());
     }
     Ok(q)
 }
@@ -1287,9 +1348,9 @@ fn percent_to_rate(raw: &str) -> Result<f64, String> {
         .trim()
         .replace(',', ".")
         .parse()
-        .map_err(|_| "tax percent is not a number".to_string())?;
+        .map_err(|_| tr("tax percent is not a number").to_string())?;
     if !(0.0..=100.0).contains(&p) {
-        return Err("tax percent must be between 0 and 100".into());
+        return Err(tr("tax percent must be between 0 and 100").into());
     }
     Ok(p / 100.0)
 }
@@ -1305,6 +1366,34 @@ fn trim_qty(q: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Text that reads the same in German, so it needs no catalog entry.
+    const SAME_IN_GERMAN: &[&str] = &["Status", "Name", "Id", "USt %"];
+
+    #[test]
+    fn german_catalog_is_clean_and_covers_every_looked_up_text() -> Result<(), String> {
+        if !DE.problems().is_empty() {
+            return Err(format!("de.tsv: {:?}", DE.problems()));
+        }
+        let code = include_str!("lib.rs");
+        let code = code.split("#[cfg(test)]").next().unwrap_or(code);
+        let mut missing = Vec::new();
+        for call in ["tr(\"", "trf(\""] {
+            for (i, _) in code.match_indices(call) {
+                let rest = &code[i + call.len()..];
+                let Some(end) = rest.find('"') else { continue };
+                let en = rest[..end].replace("\\'", "'");
+                if !DE.has(&en) && !SAME_IN_GERMAN.contains(&en.as_str()) {
+                    missing.push(en);
+                }
+            }
+        }
+        if missing.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("no German for: {missing:?}"))
+        }
+    }
 
     #[test]
     fn tax_percent_and_customer_code() -> Result<(), String> {

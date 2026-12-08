@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased] - 2026-11-13
 
+### Added
+- German throughout the app window: field labels, buttons, filters, board columns, status pills, KPIs, empty states and every notice now come from `crates/billcraft-app/i18n/de.tsv` (English-keyed, craft-i18n format) through `craft_biz_ui::catalog`, and follow the language switch (also SMBCraft's). A test fails when a looked-up text has no German entry.
+
 ### Changed
 - The KoSIT validation of the XRechnung fixture is its own test (`kosit_validator_accepts_xrechnung_export`), ignored by default because it needs the downloaded validator and Java; run it with `cargo test -p billcraft-store -- --ignored`. The export assertions still run in the default suite, which no longer fails on a machine without the validator.
 
