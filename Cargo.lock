@@ -1148,6 +1148,7 @@ dependencies = [
 [[package]]
 name = "egui_gantt"
 version = "0.1.0"
+source = "git+https://github.com/sandraschi/egui_gantt#8c3eb05fd1d8f033bc5e0a2e981bb53ec76d558f"
 dependencies = [
  "chrono",
  "egui",
