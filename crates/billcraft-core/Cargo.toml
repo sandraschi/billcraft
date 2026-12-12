@@ -17,11 +17,11 @@ thiserror = { workspace = true }
 flate2 = "1"
 sha2 = "0.10"
 base64 = "0.22"
-rsa = { version = "0.9", features = ["sha2", "pem"] }
+# 0.10 carries the constant-time fixes for RUSTSEC-2023-0071 (Marvin). `pkcs1v15` is needed for
+# the RSA-SHA256 PKCS#1 v1.5 signature on outgoing AS4 messages; this crate never decrypts.
+rsa = { version = "0.10", features = ["pkcs1v15"] }
 ureq = "2.12"
 
-[dev-dependencies]
-rand = "0.8"
 
 [lints]
 workspace = true

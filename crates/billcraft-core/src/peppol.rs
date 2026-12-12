@@ -13,7 +13,7 @@ use rsa::pkcs1v15::SigningKey;
 use rsa::pkcs8::DecodePrivateKey;
 use rsa::sha2::Sha256;
 use rsa::signature::{SignatureEncoding, Signer};
-use rsa::RsaPrivateKey;
+use rsa::PrivateKey;
 use std::io::Write;
 use std::time::Duration;
 
@@ -257,8 +257,8 @@ fn sha256_b64(bytes: &[u8]) -> String {
 }
 
 fn sign_pkcs1(key_pem: &str, bytes: &[u8]) -> Result<String, BillCoreError> {
-    let key = RsaPrivateKey::from_pkcs8_pem(key_pem)
-        .or_else(|_| RsaPrivateKey::from_pkcs1_pem(key_pem))
+    let key = PrivateKey::from_pkcs8_pem(key_pem)
+        .or_else(|_| PrivateKey::from_pkcs1_pem(key_pem))
         .map_err(|e| BillCoreError::Validation(format!("access-point key: {e}")))?;
     let signing = SigningKey::<Sha256>::new(key);
     let signature = signing.sign(bytes);
@@ -419,7 +419,7 @@ mod tests {
     use billcraft_store::{BillStore, InvoiceStatus, XrParty};
     use chrono::NaiveDate;
     use rsa::pkcs8::{EncodePrivateKey, EncodePublicKey, LineEnding};
-    use rsa::RsaPrivateKey;
+    use rsa::{Generate, PrivateKey};
     use std::cell::RefCell;
 
     struct Stub {
@@ -466,8 +466,8 @@ mod tests {
     }
 
     fn material() -> Result<SigningMaterial, String> {
-        let mut rng = rand::thread_rng();
-        let key = RsaPrivateKey::new(&mut rng, 2048).map_err(|e| e.to_string())?;
+        // Operating-system RNG through rsa's default `getrandom` feature.
+        let key = PrivateKey::generate();
         let key_pem = key
             .to_pkcs8_pem(LineEnding::LF)
             .map_err(|e| e.to_string())?
@@ -560,6 +560,63 @@ mod tests {
             if failed.status != "failed" {
                 return Err(failed.status);
             }
+        }
+        Ok(())
+    }
+
+    /// The signature must verify under the matching public key, and must not verify once the
+    /// signed bytes change. Added with the move to rsa 0.10.
+    #[test]
+    fn signature_verifies_and_a_changed_message_does_not() -> Result<(), String> {
+        use rsa::pkcs1v15::{Signature, VerifyingKey};
+        use rsa::signature::Verifier;
+
+        let key = PrivateKey::generate();
+        let key_pem = key
+            .to_pkcs8_pem(LineEnding::LF)
+            .map_err(|e| e.to_string())?
+            .to_string();
+        let message = b"<ds:SignedInfo>billcraft</ds:SignedInfo>";
+        let signature_b64 = sign_pkcs1(&key_pem, message).map_err(|e| e.to_string())?;
+        let raw = base64::engine::general_purpose::STANDARD
+            .decode(signature_b64)
+            .map_err(|e| e.to_string())?;
+        let signature = Signature::try_from(raw.as_slice()).map_err(|e| e.to_string())?;
+        let verifying = VerifyingKey::<Sha256>::new(key.to_public_key());
+        verifying
+            .verify(message, &signature)
+            .map_err(|e| format!("own signature does not verify: {e}"))?;
+        if verifying
+            .verify(b"<ds:SignedInfo>billcraft!</ds:SignedInfo>", &signature)
+            .is_ok()
+        {
+            return Err("signature verified for a different message".into());
+        }
+        Ok(())
+    }
+
+    /// Manual cross-check against OpenSSL. PKCS#1 v1.5 signatures are deterministic, so the
+    /// same key and bytes must give the same signature in any correct implementation.
+    ///
+    /// ```text
+    /// openssl genrsa -out k.pem 2048
+    /// printf %s "billcraft cross-check" > m.txt
+    /// openssl dgst -sha256 -sign k.pem m.txt | openssl base64 -A
+    /// ```
+    ///
+    /// Then run with `BILLCRAFT_XCHECK_KEY` set to the key path and `BILLCRAFT_XCHECK_SIG_B64`
+    /// set to that output: `cargo test -p billcraft-core openssl -- --ignored`.
+    #[test]
+    #[ignore = "needs an OpenSSL-made key and signature in the environment"]
+    fn signature_matches_openssl_for_the_same_key() -> Result<(), String> {
+        let key_path = std::env::var("BILLCRAFT_XCHECK_KEY")
+            .map_err(|_| "set BILLCRAFT_XCHECK_KEY".to_string())?;
+        let expected = std::env::var("BILLCRAFT_XCHECK_SIG_B64")
+            .map_err(|_| "set BILLCRAFT_XCHECK_SIG_B64".to_string())?;
+        let key_pem = std::fs::read_to_string(key_path).map_err(|e| e.to_string())?;
+        let ours = sign_pkcs1(&key_pem, b"billcraft cross-check").map_err(|e| e.to_string())?;
+        if ours != expected.trim() {
+            return Err(format!("ours {ours} differs from OpenSSL {expected}"));
         }
         Ok(())
     }

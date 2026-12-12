@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased] - 2026-11-13
 
+### Security
+- 2026-12-12: `rsa` 0.9 to 0.10 in `billcraft-core`, which clears RUSTSEC-2023-0071 (Marvin
+  timing side channel). billcraft only signs with RSA (PKCS#1 v1.5, SHA-256, outgoing AS4
+  messages) and never decrypts. The signature is unchanged: checked byte for byte against
+  OpenSSL 4.1 for the same key and bytes, and a new test verifies the signature under the public
+  key and rejects a changed message. `rand` is no longer a test dependency.
+- 2026-12-12: `serde_json` 1.0.157 in the lock (RUSTSEC-2026-0649, RUSTSEC-2026-0650).
+
 ### Added
 - German throughout the app window: field labels, buttons, filters, board columns, status pills, KPIs, empty states and every notice now come from `crates/billcraft-app/i18n/de.tsv` (English-keyed, craft-i18n format) through `craft_biz_ui::catalog`, and follow the language switch (also SMBCraft's). A test fails when a looked-up text has no German entry.
 
