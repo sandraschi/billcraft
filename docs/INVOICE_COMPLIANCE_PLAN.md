@@ -148,3 +148,41 @@ Follow-up 2 (2026-12-14, Claude Opus 5.5): a Storno now exports as an XRechnung 
 validator. Discount lines are written with a positive price and negative quantity (BR-27), and
 Peppol packages carry the full document type id. Still open: the Steuerberater review of a sample
 invoice, which needs a person; `docs/STEUERBERATER_SAMPLE.md` says what to show.
+
+Follow-up 3 (2026-12-14, Claude Opus 5.5, Sandra's decision "make the table, warn only for
+now"):
+
+- **Seller table**: the design's `seller` table now exists (one row, id 1): address, UID,
+  contact, IBAN, Peppol id, legal form, seat, FN, court, Kleinunternehmer flag. The existing
+  API (`save_xrechnung_party("seller")`, `company_profile`) reads and writes it, so the app, CLI,
+  MCP and SMBCraft are unchanged. A file from before is copied over once on open; the old
+  `xrechnung_party` row `seller` and the `meta.company_*` rows are left in place, unread.
+  The retention profile stays in `meta.company_country`; a mismatch with the company's country
+  is a warning.
+- **Rules per country** (`InvoiceRules`, chosen by the seller's country; Austrian and German
+  rules are never mixed):
+
+  | | AT | DE | other |
+  |---|---|---|---|
+  | small-invoice limit (gross) | EUR 400, § 11 Abs. 6 UStG | EUR 250, § 33 UStDV | none, address always |
+  | customer UID above EUR 10,000 | blocking | not a rule | not a rule |
+  | Firmenbuch data | blocking, § 14 UGB | warning only | warning only |
+  | Kleinunternehmer note | § 6 Abs. 1 Z 27 UStG | § 19 UStG | generic |
+  | rule-set warning | none | "only partly implemented" | "no rules for this country" |
+
+- **Cross-border VAT warning** (not blocking): a customer in another country charged your
+  country's VAT without a tax note. Citations follow your country's law only.
+- **Demo data** corrected: EU business customers are intra-EU supplies with demo UIDs, Brazil an
+  export, Graz domestic 20 %.
+
+**Permafix later (open, do not forget):**
+
+1. Decide with the Steuerberatung which cross-border cases become blocking instead of warnings.
+2. German rules in full: Steuernummer as an alternative to the USt-IdNr. (§ 14 Abs. 4 Nr. 2
+   UStG), the remaining § 14 Abs. 4 fields, HGB / GmbHG Geschaeftsbrief data, and the German
+   e-invoice obligation from 2027/2028 (a domestic B2B invoice from a German company must be
+   an e-invoice).
+3. Goods vs services per line, so the warning can say which rule applies instead of "usually".
+4. Validate customer UIDs (format per country; VIES check optional and online only).
+5. Move the retention profile into the `seller` table or derive it from the country.
+6. Remove the unread legacy seller rows once all files are migrated (needs Sandra's go).

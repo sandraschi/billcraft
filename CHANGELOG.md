@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (2026-12-14, seller table and rules per country)
+- Table `seller` (one row) holds your company: address, UID, contact, IBAN, Peppol id, legal
+  form, seat, FN, court, Kleinunternehmer flag. Existing files are migrated on open; the old
+  `xrechnung_party` row `seller` and `meta.company_*` rows are kept but no longer read. The API
+  (`save_xrechnung_party("seller")`, `company_profile`, `set_company_profile`) is unchanged.
+- `InvoiceRules` (AT, DE, other) from your company's country. Issue checks no longer apply
+  Austrian rules to a German company or the other way round: DE uses the EUR 250 small-invoice
+  limit (§ 33 UStDV), no EUR 10,000 customer-UID rule, no Austrian Firmenbuch block, and the
+  § 19 UStG Kleinunternehmer note; other countries get the basic checks only.
+- Issue warnings (not blocking), in the CLI (`check`, `show`, `issue`), MCP (`invoice_get`,
+  `invoice_check`, `invoice_issue` as `issue_warnings`; `company_get` gains `invoice_rules`) and
+  the app's checklist: a customer abroad charged your country's VAT without a tax note (with
+  that country's legal references), German rules only partly implemented, no rules for other
+  countries, retention profile not matching your company's country.
+
+### Fixed (2026-12-14, demo data)
+- The Northwind demo charged 20 % Austrian VAT to business customers in France and Germany.
+  They are now tax-free intra-EU supplies with demo UIDs, the Brazilian customer an export.
+
 ### Added (2026-12-14)
 - XRechnung export of a Storno: a UBL CreditNote (type 381) with positive amounts, a
   BillingReference to the cancelled invoice's number and date, payment terms naming it, and

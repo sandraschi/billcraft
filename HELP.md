@@ -103,6 +103,13 @@ batches are a CLI command (`billcraft export-sepa`), not an MCP tool.
   check mandates and amounts.
 - **Nothing is e-mailed**: send invoices and reminders yourself.
 - **Drafts from the inbox** (contracts, timesheets, quotes) need your review before you issue them.
+- **Your company's country decides the rules.** An Austrian company is checked against the
+  Austrian UStG and UGB, a German one against parts of the German UStG; the two are never mixed.
+  Set the country in the company details. German rules are only partly implemented, and other
+  countries get only the basic checks; the checklist says so.
+- **Warnings do not block.** A customer abroad who is charged your VAT, for example, gets a
+  warning with the usual rule (intra-EU supply, reverse charge or export); BillCraft still lets
+  you issue. Ask your Steuerberatung when unsure.
 - **One database file**: `%LOCALAPPDATA%\billcraft\billcraft.db`.
 
 ## Planned Extensions

@@ -391,8 +391,19 @@ fn print_invoice(store: &BillStore, id: &str) -> Result<(), String> {
                 println!("  - {p}");
             }
         }
+        print_warnings(&store.issue_warnings(&inv.id).map_err(|e| e.to_string())?);
     }
     Ok(())
+}
+
+/// Non-blocking issue warnings, after the blocking problems.
+fn print_warnings(warnings: &[String]) {
+    if !warnings.is_empty() {
+        println!("Check (does not block issuing):");
+        for w in warnings {
+            println!("  ! {w}");
+        }
+    }
 }
 
 fn main() -> std::process::ExitCode {
@@ -539,6 +550,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     println!("- {p}");
                 }
             }
+            print_warnings(&store.issue_warnings(&id)?);
         }
         Commands::List { status } => {
             let filter = status.as_deref().and_then(InvoiceStatus::from_str_opt);
@@ -563,6 +575,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 series,
                 issue_date: opt_date(date.as_deref(), "date")?,
             };
+            let warnings = store.issue_warnings(&id)?;
             let inv = service.issue_invoice_with(&id, &opts)?;
             println!(
                 "Issued {} as {} ({}). It is locked now; corrections go through a Storno.",
@@ -570,6 +583,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 inv.display_number(),
                 eur(inv.gross_cents)
             );
+            print_warnings(&warnings);
         }
         Commands::Cancel { id, reason, actor } => {
             let id = rid(store, &id);
@@ -979,12 +993,18 @@ fn invoice_json(store: &BillStore, id: &str) -> Result<Value, String> {
     let inv = store.get_invoice(id).map_err(|e| e.to_string())?;
     let items = store.get_items(id).map_err(|e| e.to_string())?;
     let groups = store.tax_breakdown(id).map_err(|e| e.to_string())?;
-    let problems = if inv.status == InvoiceStatus::Draft {
-        store.issue_problems(id).map_err(|e| e.to_string())?
+    let (problems, warnings) = if inv.status == InvoiceStatus::Draft {
+        (
+            store.issue_problems(id).map_err(|e| e.to_string())?,
+            store.issue_warnings(id).map_err(|e| e.to_string())?,
+        )
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
-    Ok(json!({ "invoice": inv, "items": items, "tax": groups, "issue_problems": problems }))
+    Ok(json!({
+        "invoice": inv, "items": items, "tax": groups,
+        "issue_problems": problems, "issue_warnings": warnings
+    }))
 }
 
 fn call_tool(service: &BillService, name: &str, a: &Value) -> Result<Value, String> {
@@ -1002,7 +1022,11 @@ fn call_tool(service: &BillService, name: &str, a: &Value) -> Result<Value, Stri
         "invoice_get" | "invoice_check" => {
             let id = resolve(store, a)?;
             if name == "invoice_check" {
-                json!({ "id": id, "issue_problems": store.issue_problems(&id).map_err(se)? })
+                json!({
+                    "id": id,
+                    "issue_problems": store.issue_problems(&id).map_err(se)?,
+                    "issue_warnings": store.issue_warnings(&id).map_err(se)?,
+                })
             } else {
                 invoice_json(store, &id)?
             }
@@ -1102,7 +1126,10 @@ fn call_tool(service: &BillService, name: &str, a: &Value) -> Result<Value, Stri
                 series: opt_arg(a, "series"),
                 issue_date: opt_date(opt_arg(a, "issue_date").as_deref(), "issue_date")?,
             };
-            json!(service.issue_invoice_with(&id, &opts).map_err(e)?)
+            let warnings = store.issue_warnings(&id).map_err(se)?;
+            let mut v = json!(service.issue_invoice_with(&id, &opts).map_err(e)?);
+            v["issue_warnings"] = json!(warnings);
+            v
         }
         "invoice_cancel" => {
             let id = resolve(store, a)?;
@@ -1139,6 +1166,7 @@ fn call_tool(service: &BillService, name: &str, a: &Value) -> Result<Value, Stri
                 "country": p.country, "email": p.email, "vat_id": p.vat_id, "phone": p.phone, "iban": p.iban
             })),
             "profile": store.company_profile().map_err(se)?,
+            "invoice_rules": store.invoice_rules().map_err(se)?,
         }),
         "company_set" => {
             let mut p = store.company_profile().map_err(se)?;

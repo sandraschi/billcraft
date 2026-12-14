@@ -152,3 +152,5 @@
 	Saved {path}. Open it in a browser and print to PDF.	{path} gespeichert. Im Browser öffnen und als PDF drucken.
 	Issued invoices are locked. To correct one, cancel it with a Storno and issue a new invoice.	Ausgestellte Rechnungen sind gesperrt. Zum Korrigieren mit Storno stornieren und eine neue Rechnung ausstellen.
 	storno	Storno
+	Check before issuing	Vor dem Ausstellen prüfen
+	These do not block issuing:	Diese Hinweise blockieren das Ausstellen nicht:

@@ -49,6 +49,7 @@ The numbered list below is from an earlier design and does not match the tool na
 - `invoice_copy_as_draft`: Copy an invoice into a new draft, for the corrected invoice after a Storno.
 - `invoice_mark_paid`: Mark an issued invoice paid.
 - `invoice_flag_overdue`: Mark an issued invoice overdue and emit the dunning signal.
+- Issue checks follow your company's country (`InvoiceRules`: at, de, other; table `seller`), never mixing Austrian and German rules. `invoice_get`, `invoice_check` and `invoice_issue` return `issue_warnings` (non-blocking: cross-border VAT, unimplemented rules, retention profile) next to the blocking `issue_problems`; `company_get` returns `invoice_rules`.
 - `invoice_export`: Export an invoice: html (printable, also drafts), ebinterface (6.1), xrechnung (UBL 3.0.2). Nothing is sent.
 - `company_get`: Your company: seller party and legal fields (legal form, seat, FN, court, Kleinunternehmer).
 - `company_set`: Change your company's legal fields; omitted fields stay.

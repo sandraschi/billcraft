@@ -199,7 +199,10 @@ pub const SERIES_STORNO: &str = "GS";
 pub const SERIES_LEGACY: &str = "LEGACY";
 /// Gross limit of a Kleinbetragsrechnung (§ 11 Abs. 6 UStG), in cents.
 pub const SMALL_INVOICE_LIMIT_CENTS: i64 = 40_000;
-/// Gross amount above which a business customer's UID is required, in cents.
+/// Gross limit of a German Kleinbetragsrechnung (§ 33 UStDV), in cents.
+pub const SMALL_INVOICE_LIMIT_DE_CENTS: i64 = 25_000;
+/// Gross amount above which a business customer's UID is required, in cents
+/// (Austria only).
 pub const CUSTOMER_UID_LIMIT_CENTS: i64 = 1_000_000;
 
 /// Why an invoice charges no VAT. Stored as its `as_str` text.
@@ -248,12 +251,22 @@ impl TaxNote {
             })
     }
 
-    /// The sentence printed on the invoice.
+    /// The sentence printed on the invoice (Austrian wording).
     pub fn printed_text(self) -> &'static str {
+        self.printed_text_for(InvoiceRules::At)
+    }
+
+    /// The sentence printed on the invoice under the given country's rules.
+    /// Only the Kleinunternehmer note cites a national paragraph.
+    pub fn printed_text_for(self, rules: InvoiceRules) -> &'static str {
         match self {
-            TaxNote::Kleinunternehmer => {
-                "Umsatzsteuerbefreit - Kleinunternehmer gemäß § 6 Abs. 1 Z 27 UStG."
-            }
+            TaxNote::Kleinunternehmer => match rules {
+                InvoiceRules::De => "Gemäß § 19 UStG wird keine Umsatzsteuer berechnet.",
+                InvoiceRules::At => {
+                    "Umsatzsteuerbefreit - Kleinunternehmer gemäß § 6 Abs. 1 Z 27 UStG."
+                }
+                InvoiceRules::Other => "Kleinunternehmer: keine Umsatzsteuer ausgewiesen.",
+            },
             TaxNote::ReverseCharge => {
                 "Übergang der Steuerschuld auf den Leistungsempfänger (Reverse Charge)."
             }
@@ -416,6 +429,54 @@ impl CompanyProfile {
             .contains(&form.as_str())
     }
 }
+
+/// Which national invoice rules apply, chosen by your company's country
+/// (table `seller`). Austrian and German rules differ and are never mixed:
+/// an Austrian company gets the UStG/UGB checks, a German one the UStG/UStDV
+/// ones, any other country only the basic fields and a warning.
+///
+/// | | AT | DE |
+/// |---|---|---|
+/// | Kleinbetragsrechnung up to (gross) | EUR 400 (§ 11 Abs. 6 UStG) | EUR 250 (§ 33 UStDV) |
+/// | Customer UID above EUR 10,000 | yes (§ 11 Abs. 1 Z 3 lit. i UStG) | no |
+/// | Firmenbuch data on the invoice | blocking (§ 14 UGB) | not checked (HGB / GmbHG, warning) |
+/// | Kleinunternehmer note | § 6 Abs. 1 Z 27 UStG | § 19 UStG |
+///
+/// Not legal advice; German rules are only partly implemented.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InvoiceRules {
+    /// Austria, also the default while no company country is stored.
+    At,
+    De,
+    /// No national rule set in BillCraft for this country.
+    Other,
+}
+
+impl InvoiceRules {
+    pub fn for_country(country: &str) -> Self {
+        match country.trim().to_ascii_uppercase().as_str() {
+            "" | "AT" => InvoiceRules::At,
+            "DE" => InvoiceRules::De,
+            _ => InvoiceRules::Other,
+        }
+    }
+
+    /// Gross limit of a simplified small-amount invoice, if the country has one.
+    pub fn small_invoice_limit_cents(self) -> Option<i64> {
+        match self {
+            InvoiceRules::At => Some(SMALL_INVOICE_LIMIT_CENTS),
+            InvoiceRules::De => Some(SMALL_INVOICE_LIMIT_DE_CENTS),
+            InvoiceRules::Other => None,
+        }
+    }
+}
+
+/// EU member states (ISO 3166 alpha-2, with `EL` as used in VAT ids).
+const EU_COUNTRIES: [&str; 28] = [
+    "AT", "BE", "BG", "CY", "CZ", "DE", "DK", "EE", "EL", "ES", "FI", "FR", "GR", "HR", "HU", "IE",
+    "IT", "LT", "LU", "LV", "MT", "NL", "PL", "PT", "RO", "SE", "SI", "SK",
+];
 
 /// Optional overrides when issuing.
 #[derive(Debug, Clone, Default)]
@@ -682,6 +743,96 @@ impl BillStore {
                  OR NEW.buyer_snapshot IS NOT OLD.buyer_snapshot
                  OR NEW.prices_gross IS NOT OLD.prices_gross)
              BEGIN SELECT RAISE(ABORT, 'LOCKED: an issued invoice cannot change; cancel it with a Storno'); END;",
+        )?;
+        self.migrate_seller()?;
+        Ok(())
+    }
+
+    /// Your company in one row of table `seller` (id 1): address, UID,
+    /// contact, IBAN, Peppol id, legal form, seat, Firmenbuch and the
+    /// Kleinunternehmer flag. Before 0.2.1 these lived in the XRechnung party
+    /// `seller` and in `meta.company_*`; a file from then is copied over once.
+    /// The old rows are left as they were (not deleted) but are no longer read.
+    fn migrate_seller(&self) -> Result<(), BillStoreError> {
+        self.conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS seller (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                name TEXT NOT NULL DEFAULT '',
+                street TEXT NOT NULL DEFAULT '',
+                postcode TEXT NOT NULL DEFAULT '',
+                city TEXT NOT NULL DEFAULT '',
+                country TEXT NOT NULL DEFAULT '',
+                email TEXT NOT NULL DEFAULT '',
+                vat_id TEXT,
+                phone TEXT,
+                iban TEXT,
+                peppol_scheme TEXT,
+                peppol_id TEXT,
+                legal_form TEXT NOT NULL DEFAULT '',
+                seat TEXT NOT NULL DEFAULT '',
+                register_number TEXT NOT NULL DEFAULT '',
+                register_court TEXT NOT NULL DEFAULT '',
+                kleinunternehmer INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT
+            );",
+        )?;
+        let has_row: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM seller WHERE id = 1)",
+            [],
+            |r| r.get(0),
+        )?;
+        if has_row {
+            return Ok(());
+        }
+        let party = self.legacy_party("seller")?;
+        let meta = |key: &str| -> Result<Option<String>, BillStoreError> {
+            Ok(self
+                .conn
+                .query_row("SELECT value FROM meta WHERE key = ?1", params![key], |r| {
+                    r.get::<_, String>(0)
+                })
+                .optional()?)
+        };
+        let keys = [
+            "company_legal_form",
+            "company_seat",
+            "company_register_number",
+            "company_register_court",
+            "company_kleinunternehmer",
+        ];
+        let mut profile = Vec::new();
+        for k in keys {
+            profile.push(meta(k)?);
+        }
+        if party.is_none() && profile.iter().all(Option::is_none) {
+            return Ok(());
+        }
+        let p = party.unwrap_or_default();
+        let v = |i: usize| profile[i].clone().unwrap_or_default();
+        self.conn.execute(
+            "INSERT INTO seller (id, name, street, postcode, city, country, email, vat_id, phone,
+                iban, peppol_scheme, peppol_id, legal_form, seat, register_number, register_court,
+                kleinunternehmer, updated_at)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+            params![
+                p.name,
+                p.street,
+                p.postcode,
+                p.city,
+                p.country,
+                p.email,
+                p.vat_id,
+                p.phone,
+                p.iban,
+                p.peppol_scheme,
+                p.peppol_id,
+                v(0),
+                v(1),
+                v(2),
+                v(3),
+                i64::from(v(4) == "1"),
+                Utc::now().to_rfc3339()
+            ],
         )?;
         Ok(())
     }
@@ -1105,52 +1256,89 @@ impl BillStore {
     }
 
     /// Your company's § 11 UStG / § 14 UGB fields (see [`CompanyProfile`]).
+    /// Legal form, seat, Firmenbuch and Kleinunternehmer flag from table `seller`.
     pub fn company_profile(&self) -> Result<CompanyProfile, BillStoreError> {
-        let get = |key: &str| -> Result<String, BillStoreError> {
-            Ok(self
-                .conn
-                .query_row("SELECT value FROM meta WHERE key = ?1", params![key], |r| {
-                    r.get::<_, String>(0)
-                })
-                .optional()?
-                .unwrap_or_default())
-        };
-        Ok(CompanyProfile {
-            legal_form: get("company_legal_form")?,
-            seat: get("company_seat")?,
-            register_number: get("company_register_number")?,
-            register_court: get("company_register_court")?,
-            kleinunternehmer: get("company_kleinunternehmer")? == "1",
-        })
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT legal_form, seat, register_number, register_court, kleinunternehmer
+                 FROM seller WHERE id = 1",
+                [],
+                |r| {
+                    Ok(CompanyProfile {
+                        legal_form: r.get(0)?,
+                        seat: r.get(1)?,
+                        register_number: r.get(2)?,
+                        register_court: r.get(3)?,
+                        kleinunternehmer: r.get::<_, i64>(4)? != 0,
+                    })
+                },
+            )
+            .optional()?
+            .unwrap_or_default())
     }
 
+    /// Store the legal fields in table `seller`; the address stays as it is.
     pub fn set_company_profile(&self, p: &CompanyProfile) -> Result<(), BillStoreError> {
-        self.atomic(|| {
-            for (key, value) in [
-                ("company_legal_form", p.legal_form.trim().to_string()),
-                ("company_seat", p.seat.trim().to_string()),
-                (
-                    "company_register_number",
-                    p.register_number.trim().to_string(),
-                ),
-                (
-                    "company_register_court",
-                    p.register_court.trim().to_string(),
-                ),
-                (
-                    "company_kleinunternehmer",
-                    if p.kleinunternehmer { "1" } else { "0" }.to_string(),
-                ),
-            ] {
-                self.conn.execute(
-                    "INSERT INTO meta (key, value) VALUES (?1, ?2)
-                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                    params![key, value],
-                )?;
-            }
-            Ok(())
-        })?;
+        self.conn.execute(
+            "INSERT INTO seller (id, legal_form, seat, register_number, register_court,
+                kleinunternehmer, updated_at)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(id) DO UPDATE SET legal_form = excluded.legal_form, seat = excluded.seat,
+                register_number = excluded.register_number,
+                register_court = excluded.register_court,
+                kleinunternehmer = excluded.kleinunternehmer, updated_at = excluded.updated_at",
+            params![
+                p.legal_form.trim(),
+                p.seat.trim(),
+                p.register_number.trim(),
+                p.register_court.trim(),
+                i64::from(p.kleinunternehmer),
+                Utc::now().to_rfc3339()
+            ],
+        )?;
         Ok(())
+    }
+
+    /// Your company's address and contact as an XRechnung party, from table
+    /// `seller`. None until a name or address is stored.
+    fn seller_party(&self) -> Result<Option<XrParty>, BillStoreError> {
+        let party = self
+            .conn
+            .query_row(
+                "SELECT name, street, city, postcode, country, email, vat_id, phone, iban,
+                        peppol_scheme, peppol_id
+                 FROM seller WHERE id = 1",
+                [],
+                |row| {
+                    Ok(XrParty {
+                        name: row.get(0)?,
+                        street: row.get(1)?,
+                        city: row.get(2)?,
+                        postcode: row.get(3)?,
+                        country: row.get(4)?,
+                        email: row.get(5)?,
+                        vat_id: row.get(6)?,
+                        phone: row.get(7)?,
+                        iban: row.get(8)?,
+                        buyer_reference: None,
+                        peppol_scheme: row.get(9)?,
+                        peppol_id: row.get(10)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(party.filter(|p| {
+            !(blank(&p.name) && blank(&p.street) && blank(&p.city) && blank(&p.country))
+        }))
+    }
+
+    /// Which country's invoice rules apply: your company's country in table
+    /// `seller` (Austria when none is stored yet).
+    pub fn invoice_rules(&self) -> Result<InvoiceRules, BillStoreError> {
+        Ok(InvoiceRules::for_country(
+            &self.seller_party()?.map(|p| p.country).unwrap_or_default(),
+        ))
     }
 
     pub fn list_series(&self) -> Result<Vec<NumberSeries>, BillStoreError> {
@@ -1262,6 +1450,26 @@ impl BillStore {
             seller.as_ref(),
             buyer.as_ref(),
             &profile,
+            self.invoice_rules()?,
+        ))
+    }
+
+    /// Non-blocking warnings for a draft (cross-border VAT, rules not
+    /// implemented for your country, retention profile). Issuing is still
+    /// allowed; see [`issue_warnings`].
+    pub fn issue_warnings(&self, invoice_id: &str) -> Result<Vec<String>, BillStoreError> {
+        let inv = self.get_invoice(invoice_id)?;
+        let items = self.get_items(invoice_id)?;
+        let seller = self.get_xrechnung_party("seller")?;
+        let buyer = self.get_xrechnung_party(invoice_id)?;
+        Ok(issue_warnings(
+            &inv,
+            &items,
+            seller.as_ref(),
+            buyer.as_ref(),
+            &self.company_profile()?,
+            self.invoice_rules()?,
+            self.company_country()?,
         ))
     }
 
@@ -1296,7 +1504,15 @@ impl BillStore {
             let items = self.get_items(id)?;
             let seller = self.get_xrechnung_party("seller")?;
             let buyer = self.get_xrechnung_party(id)?;
-            let problems = issue_problems(&inv, &items, seller.as_ref(), buyer.as_ref(), &profile);
+            let rules = self.invoice_rules()?;
+            let problems = issue_problems(
+                &inv,
+                &items,
+                seller.as_ref(),
+                buyer.as_ref(),
+                &profile,
+                rules,
+            );
             if !problems.is_empty() {
                 return Err(BillStoreError::Validation(format!(
                     "cannot issue {id}: {}",
@@ -1953,6 +2169,18 @@ impl BillStore {
         })
     }
 
+    /// The invoice rules of the seller on this invoice: the country frozen at
+    /// issue, or your company's current country for a draft.
+    pub fn rules_for(&self, inv: &Invoice) -> Result<InvoiceRules, BillStoreError> {
+        Ok(InvoiceRules::for_country(
+            &self
+                .seller_for(inv)?
+                .0
+                .map(|p| p.country)
+                .unwrap_or_default(),
+        ))
+    }
+
     /// Seller party and company profile as frozen at issue (current ones for a
     /// draft or a legacy invoice without snapshot).
     pub fn seller_for(
@@ -2177,7 +2405,7 @@ impl BillStore {
                 if let Some(n) = note {
                     x.push_str(&format!(
                         "      <Comment>{}</Comment>\n",
-                        xml_escape(n.printed_text())
+                        xml_escape(n.printed_text_for(self.rules_for(&inv)?))
                     ));
                 }
             }
@@ -2367,7 +2595,10 @@ th{border-bottom:1.5px solid #111}td.n,th.n{text-align:right}tr.sum td{border-to
             eur(inv.gross_cents)
         ));
         if let Some(n) = note {
-            h.push_str(&format!("<p>{}</p>\n", e(n.printed_text())));
+            h.push_str(&format!(
+                "<p>{}</p>\n",
+                e(n.printed_text_for(self.rules_for(&inv)?))
+            ));
         }
         if let Some(c) = inv.notes.as_deref().filter(|c| !c.trim().is_empty()) {
             h.push_str(&format!("<p>{}</p>\n", e(c)));
@@ -2546,9 +2777,36 @@ th{border-bottom:1.5px solid #111}td.n,th.n{text-align:right}tr.sum td{border-to
                 "XRechnung country is a two-letter code".into(),
             ));
         }
+        if id == "seller" {
+            self.conn.execute(
+                "INSERT INTO seller (id, name, street, city, postcode, country, email, vat_id,
+                    phone, iban, peppol_scheme, peppol_id, updated_at)
+                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                 ON CONFLICT(id) DO UPDATE SET name = excluded.name, street = excluded.street,
+                    city = excluded.city, postcode = excluded.postcode, country = excluded.country,
+                    email = excluded.email, vat_id = excluded.vat_id, phone = excluded.phone,
+                    iban = excluded.iban, peppol_scheme = excluded.peppol_scheme,
+                    peppol_id = excluded.peppol_id, updated_at = excluded.updated_at",
+                params![
+                    party.name,
+                    party.street,
+                    party.city,
+                    party.postcode,
+                    party.country.to_ascii_uppercase(),
+                    party.email,
+                    party.vat_id,
+                    party.phone,
+                    party.iban,
+                    party.peppol_scheme,
+                    party.peppol_id,
+                    Utc::now().to_rfc3339()
+                ],
+            )?;
+            return Ok(());
+        }
         // The customer of an issued invoice is frozen: reference and Peppol id
         // may still be added, the name, address and UID may not change.
-        if id != "seller" {
+        {
             if let Ok(inv) = self.get_invoice(id) {
                 if inv.status != InvoiceStatus::Draft {
                     if let Some(old) = self.get_xrechnung_party(id)? {
@@ -2605,7 +2863,18 @@ th{border-bottom:1.5px solid #111}td.n,th.n{text-align:right}tr.sum td{border-to
         Ok(())
     }
 
+    /// A stored XRechnung party. `seller` is your company (table `seller`);
+    /// any other id is the customer of that invoice.
     pub fn get_xrechnung_party(&self, id: &str) -> Result<Option<XrParty>, BillStoreError> {
+        if id == "seller" {
+            return self.seller_party();
+        }
+        self.legacy_party(id)
+    }
+
+    /// A row of table `xrechnung_party`. For `seller` only the migration reads
+    /// it (the pre-0.2.1 location of your company).
+    fn legacy_party(&self, id: &str) -> Result<Option<XrParty>, BillStoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT name, street, city, postcode, country, email, vat_id, phone, iban, buyer_reference,
                     peppol_scheme, peppol_id
@@ -2826,7 +3095,7 @@ th{border-bottom:1.5px solid #111}td.n,th.n{text-align:right}tr.sum td{border-to
                 ))
             ));
         }
-        xml.push_str(&tax_and_totals(&inv, &items, note));
+        xml.push_str(&tax_and_totals(&inv, &items, note, self.rules_for(&inv)?));
         let nets = line_nets(&items, inv.prices_gross);
         for (it, net) in items.iter().zip(nets.iter().copied()) {
             let line = money(net);
@@ -2998,15 +3267,37 @@ th{border-bottom:1.5px solid #111}td.n,th.n{text-align:right}tr.sum td{border-to
                 ),
             ];
             for (id, code, name, email, uid, iban, bic, issue, due, addr, lines) in &demo {
-                self.create_invoice(id, code, name, email, *uid, *iban, *bic, *issue, *due, note)?;
+                // VAT as the Austrian demo company invoices these goods:
+                // domestic 20 %, EU business customers a tax-free intra-EU
+                // supply with their (demo) UID, Brazil a tax-free export.
+                let (rate, tax_note, foreign_uid) = match (addr.3, *id) {
+                    ("AT", _) => (0.20, None, None),
+                    ("BR", _) => (0.0, Some(TaxNote::Export), None),
+                    (_, "NW-10248") => (0.0, Some(TaxNote::IntraEu), Some("FR00999999999")),
+                    (_, "NW-10249") => (0.0, Some(TaxNote::IntraEu), Some("DE999999999")),
+                    _ => (0.0, Some(TaxNote::IntraEu), Some("FR00888888888")),
+                };
+                self.create_invoice(
+                    id,
+                    code,
+                    name,
+                    email,
+                    uid.or(foreign_uid),
+                    *iban,
+                    *bic,
+                    *issue,
+                    *due,
+                    note,
+                )?;
                 for (desc, qty, cents) in lines {
-                    self.add_item(id, desc, *qty, *cents, 0.20)?;
+                    self.add_item(id, desc, *qty, *cents, rate)?;
                 }
                 self.set_customer_address(id, addr.0, addr.1, addr.2, addr.3)?;
                 self.set_draft_details(
                     id,
                     &DraftDetails {
                         supply_date: Some(*issue),
+                        tax_note: tax_note.map(Some),
                         ..Default::default()
                     },
                 )?;
@@ -3166,14 +3457,16 @@ fn blank(s: &str) -> bool {
     s.trim().is_empty()
 }
 
-/// § 11 UStG checks for issuing (domestic rules; Kleinbetragsrechnung up to
-/// EUR 400 gross needs no customer address). Not legal advice.
+/// Blocking checks for issuing, under the rules of your company's country
+/// (see [`InvoiceRules`]): Austrian § 11 UStG / § 14 UGB, German § 14 UStG /
+/// § 33 UStDV in part, elsewhere only the basic fields. Not legal advice.
 fn issue_problems(
     inv: &Invoice,
     items: &[InvoiceItem],
     seller: Option<&XrParty>,
     buyer: Option<&XrParty>,
     profile: &CompanyProfile,
+    rules: InvoiceRules,
 ) -> Vec<String> {
     let mut p = Vec::new();
     if items.is_empty() {
@@ -3197,11 +3490,21 @@ fn issue_problems(
                 p.push("your company needs name, street, postcode, city and country".to_string());
             }
             if !profile.kleinunternehmer && s.vat_id.as_deref().is_none_or(blank) {
-                p.push("your company's UID (ATU...) is missing".to_string());
+                p.push(
+                    match rules {
+                        InvoiceRules::At => "your company's UID (ATU...) is missing",
+                        InvoiceRules::De => {
+                            "your company's USt-IdNr. (DE...) is missing (BillCraft does not store a Steuernummer instead)"
+                        }
+                        InvoiceRules::Other => "your company's VAT id is missing",
+                    }
+                    .to_string(),
+                );
             }
         }
     }
-    if profile.needs_register()
+    if rules == InvoiceRules::At
+        && profile.needs_register()
         && (blank(&profile.register_number)
             || blank(&profile.register_court)
             || blank(&profile.seat))
@@ -3218,12 +3521,19 @@ fn issue_problems(
     if blank(&inv.customer_name) {
         p.push("the customer's name is missing".to_string());
     }
-    if inv.gross_cents > SMALL_INVOICE_LIMIT_CENTS {
+    let limit = rules.small_invoice_limit_cents();
+    if limit.is_none_or(|l| inv.gross_cents > l) {
         let ok = buyer.is_some_and(|b| {
             !blank(&b.street) && !blank(&b.postcode) && !blank(&b.city) && !blank(&b.country)
         });
         if !ok {
-            p.push("above EUR 400 gross the customer's address is required".to_string());
+            p.push(match limit {
+                Some(l) => format!(
+                    "above {} gross the customer's address is required",
+                    format_eur_de(l)
+                ),
+                None => "the customer's address is required".to_string(),
+            });
         }
     }
     let note = inv.tax_note.as_deref().and_then(|n| TaxNote::parse(n).ok());
@@ -3234,7 +3544,10 @@ fn issue_problems(
     if matches!(note, Some(TaxNote::ReverseCharge | TaxNote::IntraEu)) && uid_missing {
         p.push("reverse charge and intra-EU supplies need the customer's UID".to_string());
     }
-    if inv.customer_kind != "consumer" && inv.gross_cents > CUSTOMER_UID_LIMIT_CENTS && uid_missing
+    if rules == InvoiceRules::At
+        && inv.customer_kind != "consumer"
+        && inv.gross_cents > CUSTOMER_UID_LIMIT_CENTS
+        && uid_missing
     {
         p.push("above EUR 10,000 gross a business customer's UID is required (or mark the customer as a consumer)".to_string());
     }
@@ -3256,6 +3569,89 @@ fn issue_problems(
         p.push("with a tax note every line has 0 % USt".to_string());
     }
     p
+}
+
+/// Things to look at before issuing that do not block it: cross-border VAT,
+/// rules BillCraft does not implement for your country, and a retention
+/// profile that does not match your company's country. Each warning cites
+/// the rules of your company's country only. Not legal advice.
+fn issue_warnings(
+    inv: &Invoice,
+    items: &[InvoiceItem],
+    seller: Option<&XrParty>,
+    buyer: Option<&XrParty>,
+    profile: &CompanyProfile,
+    rules: InvoiceRules,
+    retention: RetentionProfile,
+) -> Vec<String> {
+    let mut w = Vec::new();
+    let seller_country = seller
+        .map(|s| s.country.trim().to_ascii_uppercase())
+        .unwrap_or_default();
+    match rules {
+        InvoiceRules::At => {}
+        InvoiceRules::De => w.push(
+            "German invoice rules are only partly implemented (§ 14 UStG fields, § 33 UStDV limit of EUR 250, § 19 UStG note). Not checked: a Steuernummer instead of the USt-IdNr., the details of § 14 Abs. 4 UStG; have the Steuerberatung confirm."
+                .to_string(),
+        ),
+        InvoiceRules::Other => w.push(format!(
+            "BillCraft has no invoice rules for {}: only the basic fields are checked, not that country's legal requirements.",
+            if seller_country.is_empty() { "your country" } else { seller_country.as_str() }
+        )),
+    }
+    if rules != InvoiceRules::At && profile.needs_register() {
+        w.push(
+            "register data (court, number, seat) on business documents is not checked for this country"
+                .to_string(),
+        );
+    }
+    match (rules, retention) {
+        (InvoiceRules::At, RetentionProfile::AT) | (InvoiceRules::De, RetentionProfile::DE) => {}
+        (InvoiceRules::At | InvoiceRules::De, other) => w.push(format!(
+            "your company is in {} but the retention profile is {} (retention years differ); set it with `billcraft retention profile`",
+            if rules == InvoiceRules::At { "AT" } else { "DE" },
+            other.as_str()
+        )),
+        _ => {}
+    }
+    let charged = items.iter().any(|i| rate_bp(i.tax_rate) != 0);
+    let buyer_country = buyer
+        .map(|b| b.country.trim().to_ascii_uppercase())
+        .unwrap_or_default();
+    if charged
+        && inv.tax_note.is_none()
+        && !buyer_country.is_empty()
+        && !seller_country.is_empty()
+        && buyer_country != seller_country
+    {
+        let eu = EU_COUNTRIES.contains(&buyer_country.as_str());
+        let business = inv.customer_kind != "consumer";
+        let rule_text = match (rules, eu) {
+            (InvoiceRules::At, true) => {
+                "goods are usually a tax-free intra-EU supply (Art. 7 UStG-Binnenmarktregelung, tax note intra_eu), services usually reverse charge (§ 3a Abs. 6 UStG, note per § 11 Abs. 1a UStG, tax note reverse_charge); both need the customer's UID"
+            }
+            (InvoiceRules::De, true) => {
+                "goods are usually a tax-free intra-EU supply (§ 4 Nr. 1 Buchst. b, § 6a UStG, tax note intra_eu), services usually reverse charge (§ 3a Abs. 2, § 13b UStG, note per § 14a UStG, tax note reverse_charge); both need the customer's USt-IdNr."
+            }
+            (InvoiceRules::At, false) => {
+                "goods are usually a tax-free export (§ 6 Abs. 1 Z 1, § 7 UStG, tax note export); for services check the place of supply (§ 3a UStG)"
+            }
+            (InvoiceRules::De, false) => {
+                "goods are usually a tax-free export (§ 4 Nr. 1 Buchst. a, § 6 UStG, tax note export); for services check the place of supply (§ 3a UStG)"
+            }
+            (InvoiceRules::Other, _) => "check the VAT treatment for a foreign customer",
+        };
+        if eu && business {
+            w.push(format!(
+                "business customer in {buyer_country} (EU) is charged {seller_country} VAT: {rule_text}. Check with the Steuerberatung."
+            ));
+        } else if !eu {
+            w.push(format!(
+                "customer in {buyer_country} (outside the EU) is charged {seller_country} VAT: {rule_text}. Check with the Steuerberatung."
+            ));
+        }
+    }
+    w
 }
 
 fn party_from_json(v: &serde_json::Value) -> Option<XrParty> {
@@ -3592,7 +3988,12 @@ fn ubl_category(bp: i64, note: Option<TaxNote>) -> &'static str {
     }
 }
 
-fn tax_and_totals(inv: &Invoice, items: &[InvoiceItem], note: Option<TaxNote>) -> String {
+fn tax_and_totals(
+    inv: &Invoice,
+    items: &[InvoiceItem],
+    note: Option<TaxNote>,
+    rules: InvoiceRules,
+) -> String {
     let currency = &inv.currency;
     let groups = tax_breakdown(items, inv.prices_gross);
     let mut xml = String::new();
@@ -3622,7 +4023,7 @@ fn tax_and_totals(inv: &Invoice, items: &[InvoiceItem], note: Option<TaxNote>) -
             if let Some(n) = note {
                 xml.push_str(&format!(
                     "        <cbc:TaxExemptionReason>{}</cbc:TaxExemptionReason>\n",
-                    xml_escape(n.printed_text())
+                    xml_escape(n.printed_text_for(rules))
                 ));
             }
         }
@@ -4774,6 +5175,211 @@ mod tests {
         let note = ernst.notes.unwrap_or_default();
         if !note.contains("DEMO") {
             return Err("demo note missing".into());
+        }
+        // The demo teaches the right VAT: no Austrian VAT abroad, and no
+        // cross-border warnings on any of its invoices.
+        for id in ["NW-10250", "NW-10248", "NW-10249", "NW-10252"] {
+            let inv = store.get_invoice(id).map_err(|e| e.to_string())?;
+            let w = store.issue_warnings(id).map_err(|e| e.to_string())?;
+            if inv.tax_cents != 0 || inv.tax_note.is_none() || !w.is_empty() {
+                return Err(format!(
+                    "{id}: tax {} note {:?} warnings {w:?}",
+                    inv.tax_cents, inv.tax_note
+                ));
+            }
+        }
+        if ernst.tax_cents == 0
+            || !store
+                .issue_warnings("NW-10251")
+                .map_err(|e| e.to_string())?
+                .is_empty()
+        {
+            return Err("Ernst Handel is domestic 20 % without warnings".into());
+        }
+        Ok(())
+    }
+
+    /// Austrian and German rules are kept apart: the same draft is checked
+    /// differently depending on your company's country, and a foreign
+    /// customer charged domestic VAT gets a warning that cites the right law.
+    #[test]
+    fn rules_follow_the_seller_country_and_warn_on_cross_border_vat() -> Result<(), String> {
+        let store = BillStore::open_in_memory().map_err(|e| e.to_string())?;
+        let seller = |country: &str, vat: &str| XrParty {
+            name: "Joe Mocky GmbH".into(),
+            street: "Gasse 1".into(),
+            city: if country == "AT" { "Wien" } else { "Berlin" }.into(),
+            postcode: "1090".into(),
+            country: country.into(),
+            email: "joe@example.test".into(),
+            vat_id: Some(vat.into()),
+            ..Default::default()
+        };
+        store
+            .save_xrechnung_party("seller", &seller("AT", "ATU12345678"))
+            .map_err(|e| e.to_string())?;
+        store
+            .set_company_profile(&CompanyProfile {
+                legal_form: "GmbH".into(),
+                ..Default::default()
+            })
+            .map_err(|e| e.to_string())?;
+        // EUR 300 gross to a business in France: Austrian rules, no address
+        // needed (Kleinbetragsrechnung), FN block missing, cross-border warning.
+        draft_for_test(&store, "X", (2026, 9, 1), &[(1.0, 25000, 0.20)])?;
+        store
+            .set_draft_details(
+                "X",
+                &DraftDetails {
+                    supply_date: NaiveDate::from_ymd_opt(2026, 9, 1),
+                    ..Default::default()
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        store
+            .set_customer_address("X", "Rue 1", "75001", "Paris", "FR")
+            .map_err(|e| e.to_string())?;
+        if store.invoice_rules().map_err(|e| e.to_string())? != InvoiceRules::At {
+            return Err("AT seller".into());
+        }
+        let p = store.issue_problems("X").map_err(|e| e.to_string())?;
+        if !p.iter().any(|m| m.contains("§ 14 UGB")) || p.iter().any(|m| m.contains("address")) {
+            return Err(format!("AT problems {p:?}"));
+        }
+        let w = store.issue_warnings("X").map_err(|e| e.to_string())?;
+        if w.len() != 1
+            || !w[0].contains("FR (EU)")
+            || !w[0].contains("UStG-Binnenmarktregelung")
+            || w[0].contains("§ 6a")
+        {
+            return Err(format!("AT warnings {w:?}"));
+        }
+        // The same company in Germany: German limit (EUR 250, so the address
+        // is needed), no Austrian FN block, German citations, retention hint.
+        store
+            .save_xrechnung_party("seller", &seller("DE", "DE123456789"))
+            .map_err(|e| e.to_string())?;
+        let p = store.issue_problems("X").map_err(|e| e.to_string())?;
+        if p.iter().any(|m| m.contains("UGB")) || p.iter().any(|m| m.contains("address")) {
+            return Err(format!("DE problems {p:?}"));
+        }
+        store.delete_draft("X").map_err(|e| e.to_string())?;
+        draft_for_test(&store, "Y", (2026, 9, 2), &[(1.0, 25000, 0.20)])?;
+        let p = store.issue_problems("Y").map_err(|e| e.to_string())?;
+        if !p.iter().any(|m| m.contains("250,00 EUR")) {
+            return Err(format!("DE small-invoice limit {p:?}"));
+        }
+        store
+            .set_customer_address("Y", "Rue 1", "75001", "Paris", "FR")
+            .map_err(|e| e.to_string())?;
+        let w = store.issue_warnings("Y").map_err(|e| e.to_string())?;
+        let all = w.join(" | ");
+        if !all.contains("§ 6a UStG")
+            || all.contains("Binnenmarktregelung")
+            || !all.contains("retention profile is AT")
+            || !all.contains("only partly implemented")
+        {
+            return Err(format!("DE warnings {w:?}"));
+        }
+        // Intra-EU note set: no VAT warning any more.
+        store
+            .set_draft_details(
+                "Y",
+                &DraftDetails {
+                    tax_note: Some(Some(TaxNote::IntraEu)),
+                    ..Default::default()
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        if store
+            .issue_warnings("Y")
+            .map_err(|e| e.to_string())?
+            .iter()
+            .any(|m| m.contains("charged"))
+        {
+            return Err("warning despite the intra-EU note".into());
+        }
+        if TaxNote::Kleinunternehmer
+            .printed_text_for(InvoiceRules::De)
+            .contains("§ 6")
+            || TaxNote::Kleinunternehmer
+                .printed_text_for(InvoiceRules::At)
+                .contains("§ 19")
+        {
+            return Err("Kleinunternehmer note cites the other country".into());
+        }
+        Ok(())
+    }
+
+    /// A file from before the seller table: the XRechnung party `seller` and
+    /// the `meta.company_*` rows are copied into table `seller` once, and the
+    /// old rows stay where they were.
+    #[test]
+    fn seller_table_takes_over_the_old_seller_rows() -> Result<(), String> {
+        let path = std::env::temp_dir().join(format!("billcraft-seller-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        {
+            let store = BillStore::open(&path).map_err(|e| e.to_string())?;
+            // Simulate the pre-0.2.1 layout.
+            store
+                .conn
+                .execute_batch(
+                    "DELETE FROM seller;
+                     INSERT INTO xrechnung_party (id, name, street, city, postcode, country, email, vat_id)
+                       VALUES ('seller', 'Alt GmbH', 'Gasse 3', 'Graz', '8010', 'AT', 'a@example.test', 'ATU11111111');
+                     INSERT INTO meta (key, value) VALUES ('company_legal_form', 'GmbH'), ('company_seat', 'Graz'),
+                       ('company_register_number', 'FN 1a'), ('company_register_court', 'LG Graz'),
+                       ('company_kleinunternehmer', '0');",
+                )
+                .map_err(|e| e.to_string())?;
+        }
+        let store = BillStore::open(&path).map_err(|e| e.to_string())?;
+        let s = store
+            .get_xrechnung_party("seller")
+            .map_err(|e| e.to_string())?
+            .ok_or("seller not migrated")?;
+        let p = store.company_profile().map_err(|e| e.to_string())?;
+        if s.name != "Alt GmbH"
+            || s.vat_id.as_deref() != Some("ATU11111111")
+            || p.seat != "Graz"
+            || p.register_number != "FN 1a"
+        {
+            return Err(format!("{s:?} {p:?}"));
+        }
+        let legacy: i64 = store
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM xrechnung_party WHERE id = 'seller'",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if legacy != 1 {
+            return Err("the old seller row was removed".into());
+        }
+        // Writes go to the new table only.
+        store
+            .save_xrechnung_party(
+                "seller",
+                &XrParty {
+                    name: "Neu GmbH".into(),
+                    ..s
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        let rows: i64 = store
+            .conn
+            .query_row("SELECT COUNT(*) FROM seller", [], |r| r.get(0))
+            .map_err(|e| e.to_string())?;
+        let name = store
+            .get_xrechnung_party("seller")
+            .map_err(|e| e.to_string())?
+            .map(|p| p.name)
+            .unwrap_or_default();
+        drop(store);
+        let _ = std::fs::remove_file(&path);
+        if rows != 1 || name != "Neu GmbH" {
+            return Err(format!("rows {rows} name {name}"));
         }
         Ok(())
     }

@@ -1307,6 +1307,15 @@ impl BillCraftApp {
                 ui.label(e.to_string());
             }
         }
+        if let Ok(warnings) = self.service.store().issue_warnings(id) {
+            if !warnings.is_empty() {
+                widgets::pill(ui, tr("Check before issuing"), Tone::Warn);
+                ui.label(RichText::new(tr("These do not block issuing:")).strong());
+                for w in warnings {
+                    ui.label(format!("! {w}"));
+                }
+            }
+        }
     }
 
     fn save_details(&mut self, id: &str) {
