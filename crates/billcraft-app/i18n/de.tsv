@@ -100,3 +100,55 @@
 	quantity must be greater than zero	Menge muss größer als null sein
 	tax percent is not a number	Steuersatz ist keine Zahl
 	tax percent must be between 0 and 100	Steuersatz muss zwischen 0 und 100 liegen
+	Customer name and email are required.	Kundenname und E-Mail sind erforderlich.
+	Reference (optional)	Referenz (optional)
+	Remove	Entfernen
+	Line removed.	Zeile entfernt.
+	Delete draft	Entwurf löschen
+	Cancel with Storno...	Mit Storno stornieren...
+	Copy as new draft	Als neuen Entwurf kopieren
+	Print (HTML)	Drucken (HTML)
+	Issue Storno	Storno ausstellen
+	Invoice details (§ 11 UStG)	Rechnungsangaben (§ 11 UStG)
+	Supply date	Leistungsdatum
+	or period from	oder Zeitraum von
+	to	bis
+	Consumer (no business)	Privatkunde (kein Unternehmen)
+	Prices include USt	Preise inkl. USt
+	Customer UID	UID des Kunden
+	No-VAT reason	Grund ohne USt
+	none (VAT charged)	keiner (USt wird verrechnet)
+	Save details	Angaben speichern
+	Dates as 2026-12-14. The supply date may equal the invoice date.	Datum als 2026-12-14. Das Leistungsdatum darf dem Rechnungsdatum entsprechen.
+	Customer address	Kundenadresse
+	Save address	Adresse speichern
+	Address saved.	Adresse gespeichert.
+	Ready to issue.	Bereit zum Ausstellen.
+	Before you can issue:	Vor dem Ausstellen fehlt:
+	Details saved.	Angaben gespeichert.
+	Legal form	Rechtsform
+	Seat	Sitz
+	FN	FN
+	Court	Firmenbuchgericht
+	Kleinunternehmer (no USt on invoices)	Kleinunternehmer (keine USt auf Rechnungen)
+	Company saved.	Firma gespeichert.
+	Kleinunternehmer	Kleinunternehmer
+	Reverse charge	Reverse Charge
+	Intra-EU supply	Innergemeinschaftliche Lieferung
+	Export	Ausfuhr
+	Other exemption	Andere Steuerbefreiung
+	draft {id}	Entwurf {id}
+	Storno {number}	Storno {number}
+	Invoice {number}	Rechnung {number}
+	Draft {id}	Entwurf {id}
+	Cancels invoice {id}.	Storniert Rechnung {id}.
+	Canceled by Storno {id}.	Storniert durch {id}.
+	Draft {id} deleted.	Entwurf {id} gelöscht.
+	Draft {id} created from the canceled invoice.	Entwurf {id} aus der stornierten Rechnung angelegt.
+	{date} is not a date like 2026-12-14.	{date} ist kein Datum wie 2026-12-14.
+	Draft {id} created. Add lines on the right; the number comes when you issue it.	Entwurf {id} angelegt. Fügen Sie rechts Zeilen hinzu; die Nummer kommt beim Ausstellen.
+	{id} issued as {number}. It is locked now.	{id} als {number} ausgestellt. Die Rechnung ist jetzt gesperrt.
+	Storno {number} issued; {id} is canceled.	Storno {number} ausgestellt; {id} ist storniert.
+	Saved {path}. Open it in a browser and print to PDF.	{path} gespeichert. Im Browser öffnen und als PDF drucken.
+	Issued invoices are locked. To correct one, cancel it with a Storno and issue a new invoice.	Ausgestellte Rechnungen sind gesperrt. Zum Korrigieren mit Storno stornieren und eine neue Rechnung ausstellen.
+	storno	Storno

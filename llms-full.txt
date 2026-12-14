@@ -11,6 +11,8 @@ BillCraft is a local-first enterprise invoicing and recurring billing engine bui
 
 ## MCP Tools Reference
 
+The numbered list below is from an earlier design and does not match the tool names the server serves; see "MCP tools served (2026-12-14)" further down, or run `billcraft tools`.
+
 1. `bill_status`: Retrieves high-level billing metrics (total drafted, issued, paid, overdue invoices, and active subscriptions).
 2. `bill_customer_add`: Registers a new customer with UID (ATU), IBAN/BIC, and address.
 3. `bill_customer_list`: Lists all registered billing accounts.
@@ -30,3 +32,31 @@ BillCraft is a local-first enterprise invoicing and recurring billing engine bui
 - Inbox: `%LOCALAPPDATA%\craft-biz-bus\billcraft\inbox\`
   - Handled events: `contract.signed` (triggers recurring subscription profile), `timesheet.approved` (appends billable hours line items).
 - Outbox emissions: `invoice.issued`, `invoice.paid`, `invoice.overdue`.
+
+## MCP tools served (2026-12-14)
+
+- `bill_stats`: Billing totals: invoiced, paid, overdue, MRR.
+- `invoice_list`: List invoices, optionally by status (draft, issued, paid, overdue, canceled).
+- `invoice_get`: One invoice with its lines, VAT per rate and, for a draft, what is missing before it can be issued.
+- `invoice_create`: Create a draft. The id is an internal reference (generated when empty); the invoice number comes at issue.
+- `invoice_add_item`: Add a line to a draft. tax_rate is a fraction: 0.2 = 20 %.
+- `invoice_delete_line`: Remove a line from a draft.
+- `invoice_set_details`: Draft header: supply_date or service_from/service_to (YYYY-MM-DD), customer_kind (business|consumer), tax_note (kleinunternehmer|reverse_charge|intra_eu|export|exempt|none), customer_uid, prices_gross.
+- `invoice_set_address`: Customer address of a draft (required above EUR 400 gross).
+- `invoice_check`: What a draft still needs before it can be issued (§ 11 UStG fields).
+- `invoice_issue`: Issue a draft: § 11 checks, next number in the series, lock. Irreversible; corrections need a Storno.
+- `invoice_cancel`: Cancel an issued invoice with a Storno document (GS series), or a draft outright. Irreversible.
+- `invoice_copy_as_draft`: Copy an invoice into a new draft, for the corrected invoice after a Storno.
+- `invoice_mark_paid`: Mark an issued invoice paid.
+- `invoice_flag_overdue`: Mark an issued invoice overdue and emit the dunning signal.
+- `invoice_export`: Export an invoice: html (printable, also drafts), ebinterface (6.1), xrechnung (UBL 3.0.2). Nothing is sent.
+- `company_get`: Your company: seller party and legal fields (legal form, seat, FN, court, Kleinunternehmer).
+- `company_set`: Change your company's legal fields; omitted fields stay.
+- `series_list`: Number series and their next numbers.
+- `bill_retention_status`: Retention state of one invoice
+- `bill_retention_hold`: Set a deletion ban on an invoice
+- `bill_retention_release`: Release a deletion ban on an invoice
+- `bill_retention_profile`: Get or set the retention country profile (DE AT UK US)
+- `inbox_drain`: Turn bus events (contracts, quotes, timesheets, shop orders) into invoices.
+
+Invoices are drafts until `invoice_issue`, which runs the § 11 UStG checks, assigns the next number (`RE-2026-00001`) and locks the invoice. Corrections: `invoice_cancel` (Storno, `GS` series) and `invoice_copy_as_draft`. Tools take the invoice number or the internal id. See `docs/INVOICE_COMPLIANCE_PLAN.md`.

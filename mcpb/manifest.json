@@ -31,15 +31,95 @@
   "tools": [
     {
       "name": "bill_stats",
-      "description": "Get billing totals and MRR"
+      "description": "Billing totals: invoiced, paid, overdue, MRR"
     },
     {
       "name": "invoice_list",
-      "description": "List invoices by status"
+      "description": "List invoices, optionally by status (draft, issued, paid, overdue, canceled)"
     },
     {
       "name": "invoice_get",
-      "description": "Get invoice details"
+      "description": "One invoice with its lines, VAT per rate and, for a draft, what is missing before it can be issued"
+    },
+    {
+      "name": "invoice_create",
+      "description": "Create a draft"
+    },
+    {
+      "name": "invoice_add_item",
+      "description": "Add a line to a draft"
+    },
+    {
+      "name": "invoice_delete_line",
+      "description": "Remove a line from a draft"
+    },
+    {
+      "name": "invoice_set_details",
+      "description": "Draft header: supply_date or service_from/service_to (YYYY-MM-DD), customer_kind (business|consumer), tax_note (kleinunternehmer|reverse_charge|intra_eu|export|exempt|none), customer_uid, prices_gross"
+    },
+    {
+      "name": "invoice_set_address",
+      "description": "Customer address of a draft (required above EUR 400 gross)"
+    },
+    {
+      "name": "invoice_check",
+      "description": "What a draft still needs before it can be issued (§ 11 UStG fields)"
+    },
+    {
+      "name": "invoice_issue",
+      "description": "Issue a draft: § 11 checks, next number in the series, lock"
+    },
+    {
+      "name": "invoice_cancel",
+      "description": "Cancel an issued invoice with a Storno document (GS series), or a draft outright"
+    },
+    {
+      "name": "invoice_copy_as_draft",
+      "description": "Copy an invoice into a new draft, for the corrected invoice after a Storno"
+    },
+    {
+      "name": "invoice_mark_paid",
+      "description": "Mark an issued invoice paid"
+    },
+    {
+      "name": "invoice_flag_overdue",
+      "description": "Mark an issued invoice overdue and emit the dunning signal"
+    },
+    {
+      "name": "invoice_export",
+      "description": "Export an invoice: html (printable, also drafts), ebinterface (6.1), xrechnung (UBL 3.0.2)"
+    },
+    {
+      "name": "company_get",
+      "description": "Your company: seller party and legal fields (legal form, seat, FN, court, Kleinunternehmer)"
+    },
+    {
+      "name": "company_set",
+      "description": "Change your company's legal fields; omitted fields stay"
+    },
+    {
+      "name": "series_list",
+      "description": "Number series and their next numbers"
+    },
+    {
+      "name": "bill_retention_status",
+      "description": "Retention state of one invoice"
+    },
+    {
+      "name": "bill_retention_hold",
+      "description": "Set a deletion ban on an invoice"
+    },
+    {
+      "name": "bill_retention_release",
+      "description": "Release a deletion ban on an invoice"
+    },
+    {
+      "name": "bill_retention_profile",
+      "description": "Get or set the retention country profile (DE AT UK US)"
+    },
+    {
+      "name": "inbox_drain",
+      "description": "Turn bus events (contracts, quotes, timesheets, shop orders) into invoices"
     }
   ]
 }

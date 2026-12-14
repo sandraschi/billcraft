@@ -25,16 +25,18 @@ Installs the Windows app and the CLI (Start Menu shortcut, CLI on the user PATH)
 
 ## Features
 
-- **Austrian ebInterface 6.1**: Full compliance with Austrian federal e-invoicing standards (`ebInterface:Invoice` XML).
+- **Austrian invoice rules (§ 11 UStG)**: invoices start as drafts and get a running number only when issued (`RE-2026-00001`, yearly reset; credit notes in `GS-2026-00001`). Issuing checks the required fields (seller with UID and, for a GmbH, FN and court; customer address above EUR 400 gross; customer UID above EUR 10,000 to a business and always for reverse charge; supply date or service period; a note when no VAT is charged). Issued invoices are locked in the store and by SQLite triggers; a correction is a Storno (credit document) plus a corrected copy. VAT is summed per rate. Prices can be entered net or gross. Not legal or tax advice: have your Steuerberatung check a sample invoice. Details: `docs/INVOICE_COMPLIANCE_PLAN.md`.
+- **Printable invoice**: `billcraft export-html <number> --out file.html` (or Print in the window) writes an A4 page with all § 11 fields; print it to PDF from a browser. Drafts carry an ENTWURF mark.
+- **Austrian ebInterface 6.1**: Full compliance with Austrian federal e-invoicing standards (`ebInterface:Invoice` XML). Exports of issued invoices and Storno credit memos validate against the official 6.1 schema (`scripts/validate-ebinterface.py`).
 - **XRechnung 3.0.2**: UBL invoice from stored seller and buyer parties (`billcraft party`, then `billcraft export-xrechnung`). The fixture is accepted by KoSIT Validator 1.6.3 with the configuration of 31 August 2026 (`scripts/fetch-kosit-validator.ps1`, then `cargo test -p billcraft-store -- --ignored`). EndpointID is the participant id.
 - **Peppol send**: `billcraft peppol-send <id>` builds the SBDH and posts one AS4 message when `BILLCRAFT_AP_CERT`, `BILLCRAFT_AP_KEY`, and `BILLCRAFT_SMP_URL` are set. A receipt marks it accepted. Without those three, the package is prepared and not sent. BillCraft is not an access point. See `PEPPOL.md` in mcp-central-docs.
 - **ISO 20022 SEPA Direct Debit (`pain.008.001.02`)**: Automated direct debit batch XML generation with Austrian creditor identifiers.
 - **Subscription Engine**: Automated monthly and annual recurring invoice generation.
 - **Event Bus Integration**: Drains `contract.signed` from `contractcraft`, `timesheet.approved` from `teamcraft` and `quote.accepted` from `dealcraft` (draft invoice with the quote's lines, VAT rates and discount); emits `invoice.issued`, `invoice.paid`, and `invoice.overdue`.
-  ShopCraft channels: `order.paid`, `ticket.issued` and `amazon.invoice_requested` become one invoice per order, issued and marked paid (VAT from `vat_cents`, `vat_pct` or `reverse_charge`, else 20% included); `b2b.invoice_due` becomes an issued invoice due in 30 days; `ticket.refunded` cancels the ticket's invoice and sends TaskCraft a `task.requested` to book the refund. Informational kinds (`rental.booked`, `ticket.checked_in`, `sub.mandate_created`, `b2b.order_submitted`) are acknowledged; unknown kinds are rejected with a reason instead of being dropped.
+  ShopCraft channels: `order.paid`, `ticket.issued` and `amazon.invoice_requested` become one invoice per order, issued and marked paid when the event carries the VAT (`vat_cents`, `vat_pct` or `reverse_charge`; the shop's gross total is kept exactly); without a VAT figure the order becomes a draft with 20 % included and a note to check it, and so does an order that fails the issue checks (for example a reverse-charge order without the customer's UID); `b2b.invoice_due` becomes an issued invoice due in 30 days; `ticket.refunded` cancels the ticket's invoice (with a Storno once it is issued) and sends TaskCraft a `task.requested` to book the refund. Informational kinds (`rental.booked`, `ticket.checked_in`, `sub.mandate_created`, `b2b.order_submitted`) are acknowledged; unknown kinds are rejected with a reason instead of being dropped.
 - **Tri-Modal Interface**:
   - **L1 CLI**: Scriptable automation.
-  - **L2 MCP**: 8 FastMCP tools for AI agent orchestration.
+  - **L2 MCP**: 23 tools over stdio JSON-RPC (`billcraft tools` lists them).
   - **L3 GUI**: High-performance native desktop UI via `egui 0.37`.
 
 ## Architecture

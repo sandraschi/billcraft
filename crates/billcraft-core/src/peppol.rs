@@ -416,7 +416,7 @@ fn agent() -> ureq::Agent {
 mod tests {
     use super::*;
     use crate::BillService;
-    use billcraft_store::{BillStore, InvoiceStatus, XrParty};
+    use billcraft_store::{BillStore, DraftDetails, IssueOptions, XrParty};
     use chrono::NaiveDate;
     use rsa::pkcs8::{EncodePrivateKey, EncodePublicKey, LineEnding};
     use rsa::{Generate, PrivateKey};
@@ -498,9 +498,6 @@ mod tests {
         store
             .add_item("INV-S", "Work", 2.0, 5000, 0.20)
             .map_err(|e| e.to_string())?;
-        store
-            .update_status("INV-S", InvoiceStatus::Issued)
-            .map_err(|e| e.to_string())?;
         let party = |scheme: &str, id: &str, reference: Option<&str>| XrParty {
             name: "Party".into(),
             street: "Street 1".into(),
@@ -520,6 +517,18 @@ mod tests {
             .map_err(|e| e.to_string())?;
         store
             .save_xrechnung_party("INV-S", &party("0204", "04011000-12345-03", Some("REF-1")))
+            .map_err(|e| e.to_string())?;
+        store
+            .set_draft_details(
+                "INV-S",
+                &DraftDetails {
+                    supply_date: NaiveDate::from_ymd_opt(2026, 10, 31),
+                    ..Default::default()
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        store
+            .issue_invoice("INV-S", &IssueOptions::default())
             .map_err(|e| e.to_string())?;
         Ok(())
     }

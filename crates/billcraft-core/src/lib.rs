@@ -48,19 +48,22 @@ impl BillService {
         self.bus.as_ref()
     }
 
+    /// Issue a draft with the next `RE` number (see [`BillStore::issue_invoice`]).
     pub fn issue_invoice(&self, id: &str) -> Result<Invoice, BillCoreError> {
-        let inv = self.store.get_invoice(id)?;
-        if inv.gross_cents == 0 {
-            return Err(BillCoreError::Validation(
-                "Cannot issue empty invoice with 0.00 total".into(),
-            ));
-        }
-        self.store.update_status(id, InvoiceStatus::Issued)?;
-        let updated = self.store.get_invoice(id)?;
+        self.issue_invoice_with(id, &IssueOptions::default())
+    }
+
+    pub fn issue_invoice_with(
+        &self,
+        id: &str,
+        opts: &IssueOptions,
+    ) -> Result<Invoice, BillCoreError> {
+        let updated = self.store.issue_invoice(id, opts)?;
 
         if let Some(bus) = &self.bus {
             let payload = json!({
                 "invoice_id": updated.id,
+                "invoice_number": updated.number,
                 "customer_id": updated.customer_id,
                 "customer_name": updated.customer_name,
                 "gross_cents": updated.gross_cents,
@@ -70,6 +73,17 @@ impl BillService {
         }
 
         Ok(updated)
+    }
+
+    /// Cancel an issued invoice with a Storno (or a draft outright). Returns
+    /// the Storno, or the canceled draft.
+    pub fn cancel_invoice(
+        &self,
+        id: &str,
+        reason: &str,
+        actor: &str,
+    ) -> Result<Invoice, BillCoreError> {
+        Ok(self.store.cancel_invoice(id, reason, actor, None)?)
     }
 
     pub fn mark_paid(&self, id: &str) -> Result<Invoice, BillCoreError> {
@@ -162,10 +176,11 @@ impl BillService {
     /// - `quote.accepted` (DealCraft): one draft invoice per quote revision with
     ///   the quote's lines, VAT rates and discount; EUR only.
     /// - `order.paid`, `ticket.issued`, `amazon.invoice_requested` (ShopCraft
-    ///   channels): one invoice per order, issued and marked paid.
-    /// - `b2b.invoice_due`: one issued invoice per wholesale order, due in 30 days.
-    /// - `ticket.refunded`: cancels the ticket's invoice and asks TaskCraft for
-    ///   a task to book the refund (the event carries no amount).
+    ///   channels): one invoice per order, issued and marked paid when the
+    ///   event carries the VAT and the § 11 checks pass, else left a draft.
+    /// - `b2b.invoice_due`: the same, issued with 30 days to pay.
+    /// - `ticket.refunded`: cancels the ticket's invoice (a Storno once issued)
+    ///   and asks TaskCraft for a task to book the refund (no amount in the event).
     /// - `rental.booked`, `ticket.checked_in`, `sub.mandate_created`,
     ///   `b2b.order_submitted`: acknowledged, nothing to bill yet.
     /// - anything else: rejected with a reason, so the sender can see it.
@@ -405,25 +420,29 @@ impl BillService {
         Ok(Some(inv_id))
     }
 
-    /// One invoice for a shop order. `paid` orders were paid at checkout and
-    /// are issued and marked paid at once; wholesale orders are issued with
-    /// 30 days to pay.
+    /// One invoice for a shop order. When the event says which VAT applies
+    /// and the invoice passes the § 11 checks, it is issued (and, for orders
+    /// paid at checkout, marked paid). Otherwise it stays a draft with a note
+    /// saying what to check: no VAT rate is assumed on an issued invoice.
     fn apply_shop_sale(&self, ev: &Event, paid: bool) -> Result<Option<String>, BillCoreError> {
         let p = &ev.payload;
-        let (net_cents, tax_rate) = shop_net_and_rate(&ev.kind, p)?;
+        let (gross_cents, tax_rate, vat_known) = shop_gross_and_rate(&ev.kind, p)?;
+        let reverse_charge =
+            p.get("reverse_charge").and_then(serde_json::Value::as_bool) == Some(true);
         let reference = shop_reference(ev);
         let inv_id = shop_invoice_id(&ev.source, &reference);
         if self.store.get_invoice(&inv_id).is_ok() {
             return Ok(None);
         }
         let label = shop_label(&ev.source);
-        let (customer_id, customer_name) = match optional_str(p, "account_code") {
-            Some(account) => (account.to_string(), account.to_string()),
+        let (customer_id, customer_name, business) = match optional_str(p, "account_code") {
+            Some(account) => (account.to_string(), account.to_string(), true),
             None => (
                 format!("shop-{}", ev.source),
                 optional_str(p, "customer_name")
                     .map(str::to_string)
                     .unwrap_or_else(|| format!("{label} customer")),
+                false,
             ),
         };
         let email = optional_str(p, "customer_email").unwrap_or_default();
@@ -433,6 +452,15 @@ impl BillService {
         } else {
             today + chrono::Days::new(30)
         };
+        let mut note = format!("{} {reference} from {}", ev.kind, ev.source);
+        if paid {
+            note.push_str(". Paid at checkout.");
+        }
+        if !vat_known {
+            note.push_str(
+                " USt-Satz vom Shop nicht gemeldet: 20 % eingesetzt, vor dem Ausstellen prüfen.",
+            );
+        }
         self.store.create_invoice(
             &inv_id,
             &customer_id,
@@ -443,18 +471,38 @@ impl BillService {
             None,
             today,
             due,
-            Some(&format!("{} {reference} from {}", ev.kind, ev.source)),
+            Some(&note),
+        )?;
+        // Shop totals include VAT: gross prices keep the paid total exact.
+        self.store.set_draft_details(
+            &inv_id,
+            &DraftDetails {
+                supply_date: Some(today),
+                customer_kind: Some(if business { "business" } else { "consumer" }.into()),
+                tax_note: reverse_charge.then_some(Some(TaxNote::ReverseCharge)),
+                prices_gross: Some(true),
+                ..Default::default()
+            },
         )?;
         self.store.add_item(
             &inv_id,
             &format!("{label} order {reference}"),
             1.0,
-            net_cents,
+            gross_cents,
             tax_rate,
         )?;
-        self.issue_invoice(&inv_id)?;
-        if paid {
-            self.mark_paid(&inv_id)?;
+        if !vat_known {
+            return Ok(Some(inv_id));
+        }
+        match self.issue_invoice(&inv_id) {
+            Ok(_) => {
+                if paid {
+                    self.mark_paid(&inv_id)?;
+                }
+            }
+            // Missing company data, address or UID: keep the draft for a person.
+            Err(BillCoreError::Store(BillStoreError::Validation(_))) => {}
+            Err(e) => return Err(e),
         }
         Ok(Some(inv_id))
     }
@@ -467,7 +515,13 @@ impl BillService {
         let found = match self.store.get_invoice(&inv_id) {
             Ok(inv) => {
                 if inv.status != InvoiceStatus::Canceled {
-                    self.store.update_status(&inv_id, InvoiceStatus::Canceled)?;
+                    // A draft is canceled outright; an issued invoice gets a Storno.
+                    self.store.cancel_invoice(
+                        &inv_id,
+                        &format!("{} {reference} refunded in the shop", ev.source),
+                        "billcraft-inbox",
+                        None,
+                    )?;
                 }
                 true
             }
@@ -476,7 +530,7 @@ impl BillService {
         if let Some(bus) = &self.bus {
             let label = shop_label(&ev.source);
             let description = if found {
-                format!("{label} refunded {reference}. BillCraft canceled invoice {inv_id}; book the refund payment.")
+                format!("{label} refunded {reference}. BillCraft canceled invoice {inv_id} (Storno if it was issued); book the refund payment.")
             } else {
                 format!("{label} refunded {reference}. BillCraft has no invoice for it; check the shop and book the refund.")
             };
@@ -500,10 +554,15 @@ impl BillService {
 /// (Austria and Germany), so the invoice shows 20% and not 19.998%.
 const VAT_RATES: &[f64] = &[0.0, 0.05, 0.07, 0.10, 0.13, 0.19, 0.20];
 
-/// Net cents and tax rate of a shop order. Shop totals include VAT. The rate
-/// comes from `reverse_charge`, `vat_cents` or `vat_pct`; without any of
-/// them the Austrian standard rate (20%) is assumed. The total is required.
-fn shop_net_and_rate(kind: &str, p: &serde_json::Value) -> Result<(i64, f64), BillCoreError> {
+/// Gross cents, tax rate and whether the shop sent the VAT, for a shop order.
+/// Shop totals include VAT. The rate comes from `reverse_charge`, `vat_cents`
+/// or `vat_pct`. Without any of them 20 % is used for the draft only and the
+/// flag is false, so the invoice is not issued automatically. The total is
+/// required.
+fn shop_gross_and_rate(
+    kind: &str,
+    p: &serde_json::Value,
+) -> Result<(i64, f64, bool), BillCoreError> {
     let gross = [
         "total_cents",
         "gross_cents",
@@ -519,7 +578,7 @@ fn shop_net_and_rate(kind: &str, p: &serde_json::Value) -> Result<(i64, f64), Bi
         )));
     }
     if p.get("reverse_charge").and_then(serde_json::Value::as_bool) == Some(true) {
-        return Ok((gross, 0.0));
+        return Ok((gross, 0.0, true));
     }
     if let Some(vat) = p.get("vat_cents").and_then(serde_json::Value::as_i64) {
         let net = gross - vat;
@@ -534,18 +593,18 @@ fn shop_net_and_rate(kind: &str, p: &serde_json::Value) -> Result<(i64, f64), Bi
             .copied()
             .find(|r| (r - rate).abs() < 0.005)
             .unwrap_or(rate);
-        return Ok((net, rate));
+        return Ok((gross, rate, true));
     }
-    let rate = match p.get("vat_pct").and_then(serde_json::Value::as_f64) {
-        Some(pct) if (0.0..100.0).contains(&pct) => pct / 100.0,
+    let (rate, known) = match p.get("vat_pct").and_then(serde_json::Value::as_f64) {
+        Some(pct) if (0.0..100.0).contains(&pct) => (pct / 100.0, true),
         Some(pct) => {
             return Err(BillCoreError::Validation(format!(
                 "{kind} vat_pct {pct} is not a percentage"
             )))
         }
-        None => 0.20,
+        None => (0.20, false),
     };
-    Ok(((gross as f64 / (1.0 + rate)).round() as i64, rate))
+    Ok((gross, rate, known))
 }
 
 /// The shop's own order, booking, subscription or ticket number.
@@ -757,6 +816,64 @@ mod tests {
     }
 
     #[test]
+    fn refund_of_an_issued_shop_invoice_gets_a_storno() -> Result<(), String> {
+        let root = std::env::temp_dir().join(format!("billcraft-refund-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+        let bus = Bus::new(&root);
+        for (kind, payload) in [
+            (
+                "ticket.issued",
+                json!({"ticket_code": "T-9", "total_cents": 12_000, "vat_pct": 13}),
+            ),
+            ("ticket.refunded", json!({"ticket_code": "T-9"})),
+        ] {
+            bus.emit("ticketshopcraft", "billcraft", kind, payload)
+                .map_err(|e| e.to_string())?;
+        }
+        let store = BillStore::open_in_memory().map_err(|e| e.to_string())?;
+        store
+            .save_xrechnung_party(
+                "seller",
+                &XrParty {
+                    name: "Tickets e.U.".into(),
+                    street: "Gasse 2".into(),
+                    city: "Wien".into(),
+                    postcode: "1090".into(),
+                    country: "AT".into(),
+                    email: "t@example.test".into(),
+                    vat_id: Some("ATU12345678".into()),
+                    phone: None,
+                    iban: None,
+                    buyer_reference: None,
+                    peppol_scheme: None,
+                    peppol_id: None,
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        let service = BillService::new(store, Some(Bus::new(&root)));
+        service.drain_inbox().map_err(|e| e.to_string())?;
+        let id = "INV-SHOP-ticketshopcraft-T-9";
+        let orig = service.store().get_invoice(id).map_err(|e| e.to_string())?;
+        let storno_id = orig.canceled_by.clone().ok_or("no storno")?;
+        let storno = service
+            .store()
+            .get_invoice(&storno_id)
+            .map_err(|e| e.to_string())?;
+        // 120.00 gross at 13 %: 106.19 net + 13.81 USt (VAT out of the gross).
+        if orig.status != InvoiceStatus::Canceled
+            || orig.gross_cents != 12_000
+            || orig.tax_cents != 1_381
+            || storno.gross_cents != -12_000
+            || !storno.number.unwrap_or_default().starts_with("GS-")
+        {
+            return Err(format!("orig {orig:?}"));
+        }
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
     fn drain_books_shop_orders_once_and_rejects_unknown_kinds() -> Result<(), String> {
         let root = std::env::temp_dir().join(format!("billcraft-shop-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
@@ -797,6 +914,25 @@ mod tests {
         emit("subshopcraft", "order.paid", json!({"sub_number": "S-1"}))?;
 
         let store = BillStore::open_in_memory().map_err(|e| e.to_string())?;
+        store
+            .save_xrechnung_party(
+                "seller",
+                &XrParty {
+                    name: "Shop Test e.U.".into(),
+                    street: "Testgasse 1".into(),
+                    city: "Wien".into(),
+                    postcode: "1010".into(),
+                    country: "AT".into(),
+                    email: "shop@example.test".into(),
+                    vat_id: Some("ATU12345678".into()),
+                    phone: None,
+                    iban: None,
+                    buyer_reference: None,
+                    peppol_scheme: None,
+                    peppol_id: None,
+                },
+            )
+            .map_err(|e| e.to_string())?;
         let service = BillService::new(store, Some(Bus::new(&root)));
         let summary = service.drain_inbox().map_err(|e| e.to_string())?;
         if summary.created_invoices.len() != 3 {
@@ -811,6 +947,7 @@ mod tests {
             || web.net_cents != 20_667
             || web.gross_cents != 24_800
             || web.customer_name != "Joe Mocky"
+            || web.number.as_deref() != Some(&format!("RE-{}-00001", web.issue_date.format("%Y")))
         {
             return Err(format!("web invoice {web:?}"));
         }
@@ -818,9 +955,12 @@ mod tests {
             .store()
             .get_invoice("INV-SHOP-wholesalecraft-B-7")
             .map_err(|e| e.to_string())?;
-        if b2b.status != InvoiceStatus::Issued
+        // Reverse charge without the customer's UID is not issued: it waits
+        // as a draft with the tax note set.
+        if b2b.status != InvoiceStatus::Draft
             || b2b.gross_cents != 50_000
             || b2b.customer_name != "ACME"
+            || b2b.tax_note.as_deref() != Some("reverse_charge")
         {
             return Err(format!("b2b invoice {b2b:?}"));
         }
@@ -828,7 +968,11 @@ mod tests {
             .store()
             .get_invoice("INV-SHOP-ticketshopcraft-T-1")
             .map_err(|e| e.to_string())?;
-        if ticket.status != InvoiceStatus::Canceled {
+        // No VAT in the ticket event: a draft (never issued), canceled on refund.
+        if ticket.status != InvoiceStatus::Canceled
+            || ticket.number.is_some()
+            || !ticket.notes.unwrap_or_default().contains("nicht gemeldet")
+        {
             return Err(format!("refunded ticket {:?}", ticket.status));
         }
         let tasks = Bus::new(&root)

@@ -104,8 +104,34 @@ pub fn run_smoke_checks() -> Result<(), Box<dyn std::error::Error>> {
         Some("Smoke invoice"),
     )?;
     store.add_item(&inv.id, "Cloud Maintenance", 5.0, 10000, 0.20)?;
+    store.save_xrechnung_party(
+        "seller",
+        &XrParty {
+            name: "Smoke Seller e.U.".into(),
+            street: "Testgasse 1".into(),
+            city: "Wien".into(),
+            postcode: "1010".into(),
+            country: "AT".into(),
+            email: "smoke@example.test".into(),
+            vat_id: Some("ATU99999999".into()),
+            phone: None,
+            iban: None,
+            buyer_reference: None,
+            peppol_scheme: None,
+            peppol_id: None,
+        },
+    )?;
+    store.set_customer_address(&inv.id, "Ring 1", "1010", "Wien", "AT")?;
+    store.set_draft_details(
+        &inv.id,
+        &DraftDetails {
+            supply_date: Some(inv.issue_date),
+            ..Default::default()
+        },
+    )?;
+    let issued = store.issue_invoice(&inv.id, &IssueOptions::default())?;
     let eb = store.export_ebinterface(&inv.id)?;
-    if !eb.contains("SMOKE-001") {
+    if issued.number.is_none() || !eb.contains(issued.display_number()) {
         return Err(tr("ebInterface export failed smoke verification").into());
     }
     bookend::smoke("BillCraft", env!("CARGO_PKG_VERSION"), "invoices")?;
@@ -169,6 +195,18 @@ pub struct BillCraftApp {
     filter_status: Option<InvoiceStatus>,
     show_create: bool,
     show_kanban: bool,
+    export_dir: PathBuf,
+    det_supply: String,
+    det_from: String,
+    det_to: String,
+    det_consumer: bool,
+    det_gross: bool,
+    det_note: Option<TaxNote>,
+    det_uid: String,
+    cancel_reason: String,
+    cancel_actor: String,
+    canceling: bool,
+    company: CompanyProfile,
 }
 
 type BillApp = BillCraftApp;
@@ -180,7 +218,14 @@ impl BillCraftApp {
         }
         let store = BillStore::open(&db_path)
             .map_err(|e| format!("Failed to open billcraft DB at {}: {e}", db_path.display()))?;
-        Ok(Self::new(BillService::new(store, resolve_bus())))
+        let export_dir = db_path
+            .parent()
+            .map(|p| p.join("exports"))
+            .unwrap_or_else(|| PathBuf::from("exports"));
+        Ok(Self::new(
+            BillService::new(store, resolve_bus()),
+            export_dir,
+        ))
     }
 
     pub fn open_default() -> Result<Self, String> {
@@ -197,7 +242,8 @@ impl BillCraftApp {
         self.render_body(ui, false);
     }
 
-    fn new(service: BillService) -> Self {
+    fn new(service: BillService, export_dir: PathBuf) -> Self {
+        let company = service.store().company_profile().unwrap_or_default();
         let seller = service
             .store()
             .get_xrechnung_party("seller")
@@ -264,6 +310,18 @@ impl BillCraftApp {
             filter_status: None,
             show_create: false,
             show_kanban: false,
+            export_dir,
+            det_supply: String::new(),
+            det_from: String::new(),
+            det_to: String::new(),
+            det_consumer: false,
+            det_gross: false,
+            det_note: None,
+            det_uid: String::new(),
+            cancel_reason: String::new(),
+            cancel_actor: String::new(),
+            canceling: false,
+            company,
         };
         app.refresh();
         app
@@ -350,6 +408,7 @@ impl BillCraftApp {
             self.seller_scheme = p.peppol_scheme.unwrap_or_default();
             self.seller_peppol = p.peppol_id.unwrap_or_default();
         }
+        self.company = self.service.store().company_profile().unwrap_or_default();
     }
 
     fn select(&mut self, id: String) {
@@ -373,6 +432,17 @@ impl BillCraftApp {
                 self.buyer_peppol.clear();
             }
         }
+        if let Ok(inv) = self.service.store().get_invoice(&id) {
+            let day = |d: Option<NaiveDate>| d.map(|d| d.to_string()).unwrap_or_default();
+            self.det_supply = day(inv.supply_date);
+            self.det_from = day(inv.service_from);
+            self.det_to = day(inv.service_to);
+            self.det_consumer = inv.customer_kind == "consumer";
+            self.det_gross = inv.prices_gross;
+            self.det_note = inv.tax_note.as_deref().and_then(|n| TaxNote::parse(n).ok());
+            self.det_uid = inv.customer_uid.unwrap_or_default();
+        }
+        self.canceling = false;
         self.selected_invoice = Some(id);
         self.preview = None;
         self.preview_title.clear();
@@ -423,12 +493,15 @@ impl BillCraftApp {
     }
 
     fn create_invoice(&mut self) {
-        let id = self.draft_number.trim().to_string();
+        let mut id = self.draft_number.trim().to_string();
         let name = self.draft_name.trim().to_string();
         let email = self.draft_email.trim().to_string();
-        if id.is_empty() || name.is_empty() || email.is_empty() {
-            self.notice = tr("Invoice number, customer name, and email are required.").into();
+        if name.is_empty() || email.is_empty() {
+            self.notice = tr("Customer name and email are required.").into();
             return;
+        }
+        if id.is_empty() {
+            id = format!("DRAFT-{}", Local::now().format("%Y%m%d-%H%M%S"));
         }
         let today = Local::now().date_naive();
         let due = today.checked_add_days(Days::new(14)).unwrap_or(today);
@@ -448,7 +521,7 @@ impl BillCraftApp {
         ) {
             Ok(_) => {
                 self.notice = trf(
-                    "Invoice {id} created. Add a line on the right.",
+                    "Draft {id} created. Add lines on the right; the number comes when you issue it.",
                     &[("id", &id)],
                 );
                 self.draft_number.clear();
@@ -687,7 +760,12 @@ impl BillCraftApp {
     fn paint_create(&mut self, ui: &mut egui::Ui) {
         ui.heading(bookend::t(self.lang_de, "Neue Rechnung", "New invoice"));
         ui.horizontal_wrapped(|ui| {
-            labeled(ui, tr("Number"), &mut self.draft_number, 100.0);
+            labeled(
+                ui,
+                tr("Reference (optional)"),
+                &mut self.draft_number,
+                100.0,
+            );
             labeled(ui, tr("Customer"), &mut self.draft_name, 140.0);
             labeled(ui, tr("Email"), &mut self.draft_email, 160.0);
         });
@@ -745,11 +823,16 @@ impl BillCraftApp {
                         let mut select_inv = None;
                         for inv in &self.invoices {
                             let is_sel = self.selected_invoice.as_deref() == Some(inv.id.as_str());
-                            if ui.selectable_label(is_sel, &inv.id).clicked() {
+                            let label = match &inv.number {
+                                Some(n) => n.clone(),
+                                None => trf("draft {id}", &[("id", &inv.id)]),
+                            };
+                            if ui.selectable_label(is_sel, label).clicked() {
                                 select_inv = Some(inv.id.clone());
                             }
                             ui.label(&inv.customer_name);
                             let (tone, st_txt) = match inv.status {
+                                _ if inv.is_storno() => (Tone::Info, tr("storno")),
                                 InvoiceStatus::Paid => (Tone::Ok, tr("paid")),
                                 InvoiceStatus::Issued => (Tone::Info, tr("issued")),
                                 InvoiceStatus::Overdue => (Tone::Danger, tr("overdue")),
@@ -802,7 +885,7 @@ impl BillCraftApp {
         let cards: Vec<Card> = self
             .invoices
             .iter()
-            .filter(|inv| inv.status != InvoiceStatus::Canceled)
+            .filter(|inv| inv.status != InvoiceStatus::Canceled && !inv.is_storno())
             .map(|inv| {
                 let (col, accent) = match inv.status {
                     InvoiceStatus::Draft => ("draft", Tone::Warn),
@@ -815,7 +898,7 @@ impl BillCraftApp {
                     id: inv.id.clone(),
                     column: col.into(),
                     lane: String::new(),
-                    key: inv.id.clone(),
+                    key: inv.display_number().to_string(),
                     title: inv.customer_name.clone(),
                     tags: Vec::new(),
                     accent,
@@ -867,7 +950,19 @@ impl BillCraftApp {
             ui.label(tr("That invoice is no longer in the file."));
             return;
         };
-        ui.heading(trf("Invoice {id}", &[("id", &id)]));
+        let draft = inv.status == InvoiceStatus::Draft;
+        let heading = match (&inv.number, inv.is_storno()) {
+            (Some(n), true) => trf("Storno {number}", &[("number", n)]),
+            (Some(n), false) => trf("Invoice {number}", &[("number", n)]),
+            (None, _) => trf("Draft {id}", &[("id", &id)]),
+        };
+        ui.heading(heading);
+        if let Some(orig) = &inv.cancels {
+            ui.label(trf("Cancels invoice {id}.", &[("id", orig)]));
+        }
+        if let Some(st) = &inv.canceled_by {
+            ui.label(trf("Canceled by Storno {id}.", &[("id", st)]));
+        }
         ui.label(format!("{} <{}>", inv.customer_name, inv.customer_email));
         ui.label(trf(
             "{status}  due {date}  {amount}",
@@ -963,49 +1058,147 @@ impl BillCraftApp {
         if self.items.is_empty() {
             ui.label(tr("No lines yet."));
         }
+        let mut remove = None;
         for item in &self.items {
-            ui.label(format!(
-                "{}. {}   {} x {}   {}",
-                item.position,
-                item.description,
-                trim_qty(item.quantity),
-                Money::from_cents(item.unit_price_cents).format_eur(),
-                Money::from_cents(item.total_cents).format_eur()
-            ));
+            ui.horizontal(|ui| {
+                ui.label(format!(
+                    "{}. {}   {} x {}   {} %   {}",
+                    item.position,
+                    item.description,
+                    trim_qty(item.quantity),
+                    Money::from_cents(item.unit_price_cents).format_eur(),
+                    (item.tax_rate * 100.0).round(),
+                    Money::from_cents(item.total_cents).format_eur()
+                ));
+                if draft && ui.small_button(tr("Remove")).clicked() {
+                    remove = Some(item.id.clone());
+                }
+            });
+        }
+        if let Some(item_id) = remove {
+            self.notice = match self.service.store().delete_item(&id, &item_id) {
+                Ok(()) => tr("Line removed.").into(),
+                Err(e) => e.to_string(),
+            };
+            self.refresh();
+        }
+        if draft {
+            ui.horizontal_wrapped(|ui| {
+                labeled(ui, tr("Description"), &mut self.line_desc, 120.0);
+                labeled(ui, tr("Qty"), &mut self.line_qty, 40.0);
+                labeled(ui, tr("Price"), &mut self.line_price, 68.0);
+                labeled(ui, tr("USt %"), &mut self.line_tax, 36.0);
+                if ui.button(tr("Add line")).clicked() {
+                    self.add_line();
+                }
+            });
+            ui.label(tr("Price is Austrian: 150,00 or 1.250,50."));
+            self.paint_draft_details(ui, &id);
+        } else {
+            ui.label(
+                RichText::new(tr(
+                    "Issued invoices are locked. To correct one, cancel it with a Storno and issue a new invoice.",
+                ))
+                .italics(),
+            );
         }
         ui.horizontal_wrapped(|ui| {
-            labeled(ui, tr("Description"), &mut self.line_desc, 120.0);
-            labeled(ui, tr("Qty"), &mut self.line_qty, 40.0);
-            labeled(ui, tr("Price"), &mut self.line_price, 68.0);
-            labeled(ui, tr("USt %"), &mut self.line_tax, 36.0);
-            if ui.button(tr("Add line")).clicked() {
-                self.add_line();
+            if draft {
+                if ui.button(tr("Issue")).clicked() {
+                    self.notice = match self.service.issue_invoice(&id) {
+                        Ok(inv) => trf(
+                            "{id} issued as {number}. It is locked now.",
+                            &[("id", &id), ("number", &inv.display_number())],
+                        ),
+                        Err(e) => e.to_string(),
+                    };
+                    self.select(id.clone());
+                }
+                if ui.button(tr("Delete draft")).clicked() {
+                    self.notice = match self.service.store().delete_draft(&id) {
+                        Ok(()) => trf("Draft {id} deleted.", &[("id", &id)]),
+                        Err(e) => e.to_string(),
+                    };
+                    self.selected_invoice = None;
+                    self.refresh();
+                }
             }
-        });
-        ui.label(tr("Price is Austrian: 150,00 or 1.250,50."));
-        ui.horizontal_wrapped(|ui| {
-            if ui.button(tr("Issue")).clicked() {
-                self.notice = match self.service.issue_invoice(&id) {
-                    Ok(_) => trf("{id} issued.", &[("id", &id)]),
-                    Err(e) => e.to_string(),
-                };
-                self.refresh();
-            }
-            if ui.button(tr("Mark paid")).clicked() {
+            let open = matches!(
+                inv.status,
+                InvoiceStatus::Issued | InvoiceStatus::Paid | InvoiceStatus::Overdue
+            ) && !inv.is_storno();
+            if open && inv.status != InvoiceStatus::Paid && ui.button(tr("Mark paid")).clicked() {
                 self.notice = match self.service.mark_paid(&id) {
-                    Ok(_) => trf("{id} marked paid.", &[("id", &id)]),
+                    Ok(_) => trf("{id} marked paid.", &[("id", &inv.display_number())]),
                     Err(e) => e.to_string(),
                 };
                 self.refresh();
             }
-            if ui.button(tr("Flag overdue")).clicked() {
+            if open
+                && inv.status == InvoiceStatus::Issued
+                && ui.button(tr("Flag overdue")).clicked()
+            {
                 self.notice = match self.service.flag_overdue(&id) {
-                    Ok(_) => trf("{id} flagged overdue.", &[("id", &id)]),
+                    Ok(_) => trf("{id} flagged overdue.", &[("id", &inv.display_number())]),
                     Err(e) => e.to_string(),
                 };
                 self.refresh();
+            }
+            if open && ui.button(tr("Cancel with Storno...")).clicked() {
+                self.canceling = !self.canceling;
+            }
+            if inv.status == InvoiceStatus::Canceled
+                && !inv.is_storno()
+                && ui.button(tr("Copy as new draft")).clicked()
+            {
+                let new_id = format!("DRAFT-{}", Local::now().format("%Y%m%d-%H%M%S"));
+                self.notice = match self.service.store().copy_as_draft(&id, &new_id) {
+                    Ok(_) => {
+                        self.select(new_id.clone());
+                        trf(
+                            "Draft {id} created from the canceled invoice.",
+                            &[("id", &new_id)],
+                        )
+                    }
+                    Err(e) => e.to_string(),
+                };
+            }
+            if ui.button(tr("Print (HTML)")).clicked() {
+                self.print_html(&inv);
             }
         });
+        if self.canceling {
+            ui.horizontal_wrapped(|ui| {
+                labeled(ui, tr("Reason"), &mut self.cancel_reason, 160.0);
+                labeled(ui, tr("Actor"), &mut self.cancel_actor, 100.0);
+                let ready =
+                    !self.cancel_reason.trim().is_empty() && !self.cancel_actor.trim().is_empty();
+                if ui
+                    .add_enabled(ready, egui::Button::new(tr("Issue Storno")))
+                    .clicked()
+                {
+                    self.notice = match self.service.cancel_invoice(
+                        &id,
+                        self.cancel_reason.trim(),
+                        self.cancel_actor.trim(),
+                    ) {
+                        Ok(st) => {
+                            self.cancel_reason.clear();
+                            trf(
+                                "Storno {number} issued; {id} is canceled.",
+                                &[
+                                    ("number", &st.display_number()),
+                                    ("id", &inv.display_number()),
+                                ],
+                            )
+                        }
+                        Err(e) => e.to_string(),
+                    };
+                    self.canceling = false;
+                    self.select(id.clone());
+                }
+            });
+        }
         ui.separator();
         ui.label(RichText::new(tr("Buyer address for XRechnung")).strong());
         ui.horizontal_wrapped(|ui| {
@@ -1045,6 +1238,147 @@ impl BillCraftApp {
         });
     }
 
+    /// Supply date or period, customer kind, tax note, UID, gross prices,
+    /// address, and what is still missing before the draft can be issued.
+    fn paint_draft_details(&mut self, ui: &mut egui::Ui, id: &str) {
+        ui.add_space(4.0);
+        ui.label(RichText::new(tr("Invoice details (§ 11 UStG)")).strong());
+        ui.horizontal_wrapped(|ui| {
+            labeled(ui, tr("Supply date"), &mut self.det_supply, 86.0);
+            labeled(ui, tr("or period from"), &mut self.det_from, 86.0);
+            labeled(ui, tr("to"), &mut self.det_to, 86.0);
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut self.det_consumer, tr("Consumer (no business)"));
+            ui.checkbox(&mut self.det_gross, tr("Prices include USt"));
+            labeled(ui, tr("Customer UID"), &mut self.det_uid, 110.0);
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(tr("No-VAT reason"));
+            let current = self
+                .det_note
+                .map(tax_note_label)
+                .unwrap_or(tr("none (VAT charged)"));
+            egui::ComboBox::from_id_salt("bill_tax_note")
+                .selected_text(current)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.det_note, None, tr("none (VAT charged)"));
+                    for n in TaxNote::ALL {
+                        ui.selectable_value(&mut self.det_note, Some(n), tax_note_label(n));
+                    }
+                });
+            if ui.button(tr("Save details")).clicked() {
+                self.save_details(id);
+            }
+        });
+        ui.label(tr(
+            "Dates as 2026-12-14. The supply date may equal the invoice date.",
+        ));
+        ui.horizontal_wrapped(|ui| {
+            ui.label(tr("Customer address"));
+            labeled(ui, tr("Street"), &mut self.buyer_street, 120.0);
+            labeled(ui, tr("Postcode"), &mut self.buyer_postcode, 54.0);
+            labeled(ui, tr("City"), &mut self.buyer_city, 90.0);
+            labeled(ui, tr("Country"), &mut self.buyer_country, 30.0);
+            if ui.button(tr("Save address")).clicked() {
+                self.notice = match self.service.store().set_customer_address(
+                    id,
+                    &self.buyer_street,
+                    &self.buyer_postcode,
+                    &self.buyer_city,
+                    &self.buyer_country,
+                ) {
+                    Ok(()) => tr("Address saved.").into(),
+                    Err(e) => e.to_string(),
+                };
+            }
+        });
+        match self.service.store().issue_problems(id) {
+            Ok(problems) if problems.is_empty() => {
+                widgets::pill(ui, tr("Ready to issue."), Tone::Ok);
+            }
+            Ok(problems) => {
+                ui.label(RichText::new(tr("Before you can issue:")).strong());
+                for p in problems {
+                    ui.label(format!("- {p}"));
+                }
+            }
+            Err(e) => {
+                ui.label(e.to_string());
+            }
+        }
+    }
+
+    fn save_details(&mut self, id: &str) {
+        let date = |raw: &str| -> Result<Option<NaiveDate>, String> {
+            let raw = raw.trim();
+            if raw.is_empty() {
+                return Ok(None);
+            }
+            NaiveDate::parse_from_str(raw, "%Y-%m-%d")
+                .map(Some)
+                .map_err(|_| trf("{date} is not a date like 2026-12-14.", &[("date", &raw)]))
+        };
+        let parsed = (|| -> Result<DraftDetails, String> {
+            Ok(DraftDetails {
+                supply_date: date(&self.det_supply)?,
+                service_from: date(&self.det_from)?,
+                service_to: date(&self.det_to)?,
+                customer_kind: Some(
+                    if self.det_consumer {
+                        "consumer"
+                    } else {
+                        "business"
+                    }
+                    .into(),
+                ),
+                tax_note: Some(self.det_note),
+                customer_uid: Some(owned_blank(&self.det_uid)),
+                prices_gross: Some(self.det_gross),
+            })
+        })();
+        self.notice = match parsed {
+            Ok(d) => match self.service.store().set_draft_details(id, &d) {
+                Ok(_) => tr("Details saved.").into(),
+                Err(e) => e.to_string(),
+            },
+            Err(e) => e,
+        };
+        self.refresh();
+    }
+
+    /// Write the printable invoice next to the database and say where.
+    fn print_html(&mut self, inv: &Invoice) {
+        let html = match self.service.store().export_html(&inv.id) {
+            Ok(h) => h,
+            Err(e) => {
+                self.notice = e.to_string();
+                return;
+            }
+        };
+        let name: String = inv
+            .display_number()
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let path = self.export_dir.join(format!("{name}.html"));
+        let written =
+            std::fs::create_dir_all(&self.export_dir).and_then(|()| std::fs::write(&path, html));
+        self.notice = match written {
+            Ok(()) => trf(
+                "Saved {path}. Open it in a browser and print to PDF.",
+                &[("path", &path.display())],
+            ),
+            Err(e) => e.to_string(),
+        };
+    }
+
     fn paint_company(&mut self, ui: &mut egui::Ui) {
         egui::CollapsingHeader::new(tr("Your company (saved for XRechnung)"))
             .default_open(self.seller_name.is_empty())
@@ -1071,9 +1405,29 @@ impl BillCraftApp {
                     labeled(ui, tr("Peppol id"), &mut self.seller_peppol, 160.0);
                 });
                 ui.label(tr("Scheme is the ISO 6523 code, such as 9930. The id is the participant, not the email."));
+                ui.horizontal(|ui| {
+                    labeled(ui, tr("Legal form"), &mut self.company.legal_form, 80.0);
+                    labeled(ui, tr("Seat"), &mut self.company.seat, 100.0);
+                });
+                ui.horizontal(|ui| {
+                    labeled(ui, tr("FN"), &mut self.company.register_number, 100.0);
+                    labeled(ui, tr("Court"), &mut self.company.register_court, 150.0);
+                });
+                ui.checkbox(
+                    &mut self.company.kleinunternehmer,
+                    tr("Kleinunternehmer (no USt on invoices)"),
+                );
                 if ui.button(tr("Save company")).clicked() {
-                    self.notice = match self.save_seller() {
-                        Ok(()) => "Company saved.".into(),
+                    let profile = self.company.clone();
+                    self.notice = match self
+                        .save_seller()
+                        .and_then(|()| {
+                            self.service
+                                .store()
+                                .set_company_profile(&profile)
+                                .map_err(|e| e.to_string())
+                        }) {
+                        Ok(()) => tr("Company saved.").into(),
                         Err(e) => e,
                     };
                 }
@@ -1267,6 +1621,16 @@ impl BillApp {
                 }
             });
         });
+    }
+}
+
+fn tax_note_label(n: TaxNote) -> &'static str {
+    match n {
+        TaxNote::Kleinunternehmer => tr("Kleinunternehmer"),
+        TaxNote::ReverseCharge => tr("Reverse charge"),
+        TaxNote::IntraEu => tr("Intra-EU supply"),
+        TaxNote::Export => tr("Export"),
+        TaxNote::Exempt => tr("Other exemption"),
     }
 }
 

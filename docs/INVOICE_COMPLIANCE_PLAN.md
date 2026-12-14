@@ -1,6 +1,7 @@
 # BillCraft: invoice numbering, locking and § 11 UStG fields
 
-Status: proposal, 2026-12-13, for Sandra's review. Nothing here is built yet.
+Status: implemented 2026-12-14 (see "Implementation notes" at the end). Written as a proposal on
+2026-12-13 for Sandra's review; the sections below are that proposal, kept as written.
 Not legal or tax advice; the Steuerberatung signs off the final field list.
 
 ## What is wrong today
@@ -96,3 +97,41 @@ sample invoice.
 2. Should Kleinbetragsrechnungen (up to EUR 400) get the reduced layout, or always print the
    full field set?
 3. Credit notes in their own `GS` series, or in the main series?
+
+## Implementation notes (2026-12-14)
+
+Built by Claude (Opus 5.5) from this plan, with the defaults of the three questions above:
+`RE-YYYY-NNNNN` with yearly reset; the reduced Kleinbetragsrechnung up to EUR 400 gross (no
+customer address needed); credit notes in their own `GS` series.
+
+Where it differs from the design above:
+
+- **Seller block**: no new `seller` table. Name, address, UID, IBAN and contact stay in the
+  XRechnung party `seller`; legal form, seat, FN, court and the Kleinunternehmer flag are meta
+  keys (`company_*`). Both are frozen into `seller_snapshot` at issue.
+- **Internal id**: stays the existing string id (generated as `DRAFT-YYYYMMDD-HHMMSS` in the app
+  when left empty), not UUID v7. The invoice number is separate and set only at issue.
+- **Existing data**: no `legacy_issued` status. Non-draft rows keep their status, get their old
+  id as `number` in series `LEGACY`, and are locked like any issued invoice. Nothing is
+  renumbered. Tested against a database written by the previous release.
+- **Storno**: the credit document has `doc_type = storno`, a `GS` number, negated lines and
+  status `canceled` (it is issued and locked, but not a receivable). Original and Storno both
+  drop out of every `status IN ('issued', 'overdue')` total, also for crafts that read
+  `billcraft.db` directly.
+- **Gross prices** (`prices_gross`): added because shop and SMBCraft amounts include VAT. VAT is
+  taken out of the gross per rate and the line nets are allocated so the total stays exact
+  (EUR 120.00 at 13 % stays EUR 120.00, not 119.99).
+- **Print**: an HTML page (A4, German, all § 11 fields) instead of a PDF; print to PDF from
+  a browser.
+- **XRechnung**: names, addresses and UIDs come from the snapshot taken at issue; phone, e-mail,
+  Leitweg-ID and Peppol ids are taken from the current parties, since they are transmission
+  data. A Storno is not exported as XRechnung yet (ebInterface CreditMemo and the printed
+  Storno work).
+
+Checks: store, core, MCP and app tests; ebInterface exports (invoices, Storno, reverse charge,
+gross prices) valid against the official 6.1 XSD; XRechnung fixtures (standard, reverse
+charge, gross prices) accepted by KoSIT Validator 1.6.3 with the 2026-08-31 configuration.
+
+Not done: contract, timesheet and quote drafts from the inbox still assume 20 % where the
+event has no rate (they stay drafts, to be checked before issue); a Steuerberater review of a
+sample invoice.

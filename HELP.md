@@ -9,14 +9,26 @@ e-mails a customer and never touches your bank account.
 ### First steps
 
 1. **Start the window** with `.\start.ps1` and press Load Northwind demo to look around.
-2. **Save your company** (name, VAT id, address) once; XRechnung needs it.
-3. **Create an invoice**: customer, then lines with quantity, price and VAT rate.
-4. **Issue it**; the number is fixed and the retention period starts.
-5. **Mark it paid** when the money arrives, or flag it overdue.
+2. **Save your company** (name, VAT id, address) once, with legal form, and for a GmbH or
+   other Firmenbuch entry the seat, FN and court. Tick Kleinunternehmer if you charge no VAT.
+3. **Create an invoice**: customer, then lines with quantity, price and VAT rate. It is a draft
+   with an internal reference and no number yet; change or delete it freely.
+4. **Fill in the draft details**: the delivery date or service period, and above EUR 400 gross
+   the customer's address. The checklist under the draft says what is still missing.
+5. **Issue it**: it gets the next number (`RE-2026-00001`), is locked, and the retention period
+   starts.
+6. **Mark it paid** when the money arrives, or flag it overdue.
+7. **Mistake on an issued invoice?** Cancel it with a Storno (a credit document numbered
+   `GS-2026-00001`) and copy it into a new draft to issue the corrected invoice.
 
 ## Functions
 
 - **Invoices** with lines, VAT rates, issue, paid, overdue, canceled.
+- **Running numbers** per series with yearly reset; issued invoices are locked.
+- **Storno** (credit document) for corrections, and copy as a new draft.
+- **§ 11 UStG checks** before issue, VAT per rate, net or gross prices, notes for
+  Kleinunternehmer, reverse charge, intra-EU supply, export and exempt supplies.
+- **Printable invoice** (HTML, A4) to print or save as PDF from the browser.
 - **Subscriptions**: recurring monthly or yearly invoices.
 - **ebInterface 6.1** export (Austria) and **XRechnung 3.0.2** (UBL) export.
 - **Peppol send** over AS4 when an access point certificate is configured.
@@ -37,17 +49,31 @@ have their own sections.
 ```powershell
 billcraft status
 billcraft list
-billcraft export-ebinterface <id>
+billcraft create-invoice D-1 BAUER "Bauer KG" rechnung@bauer.example
+billcraft add-item D-1 "Beratung" 8 12000 --tax-rate 0.20
+billcraft address D-1 "Hauptstr. 3" 3100 "St. Poelten" AT
+billcraft details D-1 --service-from 2026-12-01 --service-to 2026-12-12
+billcraft check D-1
+billcraft issue D-1
+billcraft export-html RE-2026-00001 --out RE-2026-00001.html
+billcraft export-ebinterface RE-2026-00001
+billcraft cancel RE-2026-00001 --reason "Falscher Stundensatz" --actor Sandra
+billcraft copy-draft D-1 D-2
+billcraft company
+billcraft series
 billcraft inbox-drain
 ```
 
-`billcraft --help` lists every command; `billcraft <command> --help` its options.
+`billcraft --help` lists every command; `billcraft <command> --help` its options. Commands
+take the invoice number (`RE-2026-00001`) or the internal reference.
 
 ### MCP
 
 `billcraft mcp` (or `.\start.ps1 -Mcp`) serves tools such as `invoice_create`,
-`invoice_add_item`, `invoice_issue`, `invoice_mark_paid`, `xrechnung_export`, `sepa_export` and
-`inbox_drain`.
+`invoice_add_item`, `invoice_set_details`, `invoice_set_address`, `invoice_check`,
+`invoice_issue`, `invoice_cancel`, `invoice_mark_paid`, `invoice_export` (html, ebinterface,
+xrechnung), `company_set` and `inbox_drain`. `billcraft tools` prints the full list. SEPA
+batches are a CLI command (`billcraft export-sepa`), not an MCP tool.
 
 ## Tips & Tricks
 
@@ -59,6 +85,11 @@ billcraft inbox-drain
 
 ## Common Pitfalls & Safety
 
+- **Issuing cannot be undone.** An issued invoice keeps its number and cannot be edited or
+  deleted; a Storno is the only way to correct it, and the Storno itself is a permanent
+  document too.
+- **The checks are not tax advice.** They cover the § 11 UStG fields for domestic invoices;
+  have your Steuerberatung look at a sample invoice before you rely on them.
 - **Issued invoices are kept for the legal retention period** (Austria 7 years by default; 22 with
   the real-estate flag). A legal hold blocks changes until it is released.
 - **Peppol send posts a real message** to the receiver's access point once the certificate, key

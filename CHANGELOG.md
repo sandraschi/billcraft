@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased] - 2026-11-13
 
+### Added (2026-12-14, invoice compliance, `docs/INVOICE_COMPLIANCE_PLAN.md`)
+- Drafts and issue: invoices are drafts until issued; issuing assigns the next number in a
+  series (`RE-2026-00001`, yearly reset; `number_series` table, unique per series), freezes the
+  seller and customer data and stamps retention. CLI `issue --series --date`, MCP `invoice_issue`.
+- § 11 UStG checks before issue (`check`, `invoice_check`, checklist under the draft in the
+  window): seller with UID or Kleinunternehmer flag, FN and court for Firmenbuch entities,
+  customer address above EUR 400 gross, customer UID above EUR 10,000 to a business and for
+  reverse charge or intra-EU supply, supply date or service period, at least one line.
+- Draft details: supply date, service period, business or consumer, tax note (Kleinunternehmer,
+  reverse charge, intra-EU, export, exempt), customer UID, gross prices; customer address.
+- Storno: `cancel` / `invoice_cancel` / Cancel with Storno creates a credit document in the `GS`
+  series with negated lines; `copy-draft` starts the corrected invoice.
+- Company legal fields (legal form, seat, FN, court, Kleinunternehmer): `company`,
+  `company_get`/`company_set`, Company panel.
+- Printable invoice: `export-html` and Print (HTML) in the window.
+- VAT per rate on the net; gross-price mode keeps gross totals exact.
+- `scripts/validate-ebinterface.py` checks exports against the official ebInterface 6.1 XSD.
+- MCP: 23 tools in one list shared with `billcraft tools`; a failing tool call returns an
+  error result instead of stopping the server.
+
+### Changed (2026-12-14)
+- Issued invoices are locked: lines and header change only on drafts, enforced in the store
+  and by SQLite triggers. Existing non-draft invoices are kept, numbered as series `LEGACY`
+  and locked; nothing is renumbered.
+- ebInterface 6.1 export rewritten to the schema's structure (Biller, InvoiceRecipient,
+  FurtherIdentification FN/court, a TaxItem per rate, CreditMemo for a Storno); valid against
+  the official XSD. Drafts are no longer exported.
+- XRechnung uses the issued number, InvoicePeriod or ActualDeliveryDate, the reverse-charge
+  and exemption categories, and the seller and buyer as frozen at issue.
+- ShopCraft orders keep the shop's gross total exactly; an order without a VAT figure, or one
+  failing the issue checks, stays a draft. A refund of an issued invoice creates a Storno.
+- CLI commands take the invoice number or the internal reference.
+- The Northwind demo issues its invoices through the new path.
+
 ### Security
 - 2026-12-12: `rsa` 0.9 to 0.10 in `billcraft-core`, which clears RUSTSEC-2023-0071 (Marvin
   timing side channel). billcraft only signs with RSA (PKCS#1 v1.5, SHA-256, outgoing AS4
