@@ -135,3 +135,10 @@ charge, gross prices) accepted by KoSIT Validator 1.6.3 with the 2026-08-31 conf
 Not done: contract, timesheet and quote drafts from the inbox still assume 20 % where the
 event has no rate (they stay drafts, to be checked before issue); a Steuerberater review of a
 sample invoice.
+
+Follow-up (2026-12-14, Claude Opus 5.5): contract and timesheet events now read `vat_pct` or
+`reverse_charge`; without either the draft keeps 20 % and carries a note to check the rate
+(quotes always carry a rate per line, so they never assumed one). A timesheet approved after
+the day's invoice was issued goes to a new `-2` draft instead of failing on the lock, and a
+`timesheet_id` makes a repeated timesheet a no-op. Still open: the Steuerberater review, and a
+Storno exported as XRechnung (UBL CreditNote).

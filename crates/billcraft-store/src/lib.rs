@@ -961,6 +961,31 @@ impl BillStore {
         Ok(())
     }
 
+    /// Add a sentence to a draft's notes. A sentence already in the notes is
+    /// not added again.
+    pub fn append_draft_note(
+        &self,
+        invoice_id: &str,
+        sentence: &str,
+    ) -> Result<(), BillStoreError> {
+        let inv = self.draft(invoice_id)?;
+        let notes = match inv
+            .notes
+            .as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+        {
+            Some(n) if n.contains(sentence) => return Ok(()),
+            Some(n) => format!("{n} {sentence}"),
+            None => sentence.to_string(),
+        };
+        self.conn.execute(
+            "UPDATE invoices SET notes = ?1 WHERE id = ?2",
+            params![notes, invoice_id],
+        )?;
+        Ok(())
+    }
+
     /// Net per line, tax once per rate on the net of that rate.
     fn recalculate_invoice_totals(&self, invoice_id: &str) -> Result<(), BillStoreError> {
         let items = self.get_items(invoice_id)?;

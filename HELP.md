@@ -107,7 +107,9 @@ No open items in `docs/TIERED_PLAN.md` (as of 2026-12-13).
 ## Other Crafts
 
 - **ContractCraft** (`contract.signed`), **TeamCraft** (`timesheet.approved`) and **SMBCraft**
-  time billing become draft invoices when they carry an amount.
+  time billing become draft invoices when they carry an amount. The VAT comes from the event
+  (`vat_pct` 0, 10, 13 or 20, or `reverse_charge`); without it the draft uses 20 % and its notes
+  say to check the rate. A timesheet with a `timesheet_id` is billed once even if it arrives twice.
 - **DealCraft** accepted quotes (`quote.accepted`) become draft invoices with the quote's lines.
 - **ShopCraft** channels (`order.paid`, `ticket.issued`, `amazon.invoice_requested`,
   `b2b.invoice_due`) become invoices.

@@ -38,3 +38,12 @@ status sections and user warnings in nine repos. Full rules:
   (15 or more) or removes 3 or more headings. A removal Sandra asked for passes with
   `Docs-Removal-Approved: <who and why>` in the message. Enable once per clone:
   `git config core.hooksPath .githooks`. Never use `--no-verify`; if a hook blocks you, stop and ask.
+
+## Line endings and branches
+
+- LF line endings only, in every file. CRLF/LF mismatches trip the commit hooks; check
+  `.gitattributes` before adding a new file type.
+- One trunk: work on `main`. No leftover agent branches or WIP branches; merge or delete a
+  short-lived branch in the same session that made it.
+- Agent commits name the agent, its model and the IDE or surface it ran from, have a description
+  body, and carry a noreply `Co-authored-by:` line.

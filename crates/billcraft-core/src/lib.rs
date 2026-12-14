@@ -172,7 +172,10 @@ impl BillService {
 
     /// Drains the BillCraft inbox.
     ///
-    /// - `contract.signed`, `timesheet.approved`: draft invoices (20% tax).
+    /// - `contract.signed`, `timesheet.approved`: draft invoices at the event's
+    ///   `vat_pct` or `reverse_charge`; without either, 20 % and a note to
+    ///   check the rate. Never issued automatically. A `timesheet_id` makes a
+    ///   repeated timesheet a no-op; an issued day invoice rolls over to `-2`.
     /// - `quote.accepted` (DealCraft): one draft invoice per quote revision with
     ///   the quote's lines, VAT rates and discount; EUR only.
     /// - `order.paid`, `ticket.issued`, `amazon.invoice_requested` (ShopCraft
@@ -241,6 +244,7 @@ impl BillService {
         let contract_id = required_str(payload, "contract_id")?;
         let customer = required_str(payload, "customer")?;
         let value_cents = required_positive_cents(payload, "value_cents")?;
+        let (tax_rate, tax_note, vat_known) = event_vat("contract.signed", payload)?;
         let inv_id = format!("INV-{contract_id}");
         if self.store.get_invoice(&inv_id).is_ok() {
             return Ok(None);
@@ -264,12 +268,13 @@ impl BillService {
             due,
             Some(&format!("Generated from signed contract {contract_id}")),
         )?;
+        self.flag_event_vat(&inv_id, tax_note, vat_known)?;
         self.store.add_item(
             &inv_id,
             "Contract Deliverable Milestone",
             1.0,
             value_cents,
-            0.20,
+            tax_rate,
         )?;
         Ok(Some(inv_id))
     }
@@ -393,31 +398,80 @@ impl BillService {
             .filter(|hours| *hours > 0.0)
             .ok_or_else(|| BillCoreError::Validation("hours must be a positive number".into()))?;
         let rate_cents = required_positive_cents(payload, "rate_cents")?;
-        let inv_id = format!("INV-TS-{project}-{}", Local::now().format("%Y%m%d"));
-        if self.store.get_invoice(&inv_id).is_err() {
-            let today = Local::now().date_naive();
-            let due = today + chrono::Days::new(30);
-            self.store.create_invoice(
-                &inv_id,
-                project,
-                project,
-                &format!("accounts@{}.example.invalid", project.to_lowercase()),
-                None,
-                None,
-                None,
-                today,
-                due,
-                Some(&format!("T&M billable hours for project {project}")),
+        let (tax_rate, tax_note, vat_known) = event_vat("timesheet.approved", payload)?;
+        // With a timesheet id the line names it, so a timesheet sent twice is
+        // billed once. Without one a repeated event adds its hours again.
+        let line = match optional_str(payload, "timesheet_id") {
+            Some(ts) => format!("Billable Development ({project}, timesheet {ts})"),
+            None => format!("Billable Development ({project})"),
+        };
+        let dedupe = optional_str(payload, "timesheet_id").is_some();
+        // Approvals of one project on one day share a draft. Once that draft
+        // is issued it is locked, so later approvals go to the next free id
+        // (`-2`, `-3`, ...) instead of failing.
+        let base = format!("INV-TS-{project}-{}", Local::now().format("%Y%m%d"));
+        let mut inv_id = base.clone();
+        for n in 1u32.. {
+            if n > 1 {
+                inv_id = format!("{base}-{n}");
+            }
+            let Ok(inv) = self.store.get_invoice(&inv_id) else {
+                let today = Local::now().date_naive();
+                let due = today + chrono::Days::new(30);
+                self.store.create_invoice(
+                    &inv_id,
+                    project,
+                    project,
+                    &format!("accounts@{}.example.invalid", project.to_lowercase()),
+                    None,
+                    None,
+                    None,
+                    today,
+                    due,
+                    Some(&format!("T&M billable hours for project {project}")),
+                )?;
+                break;
+            };
+            if dedupe
+                && self
+                    .store
+                    .get_items(&inv_id)?
+                    .iter()
+                    .any(|it| it.description == line)
+            {
+                return Ok(None);
+            }
+            if inv.status == InvoiceStatus::Draft {
+                break;
+            }
+        }
+        self.flag_event_vat(&inv_id, tax_note, vat_known)?;
+        self.store
+            .add_item(&inv_id, &line, hours, rate_cents, tax_rate)?;
+        Ok(Some(inv_id))
+    }
+
+    /// Records on a contract or timesheet draft what [`event_vat`] found: the
+    /// reverse-charge note, or a note to check the 20 % that was assumed.
+    fn flag_event_vat(
+        &self,
+        inv_id: &str,
+        tax_note: Option<TaxNote>,
+        vat_known: bool,
+    ) -> Result<(), BillCoreError> {
+        if let Some(note) = tax_note {
+            self.store.set_draft_details(
+                inv_id,
+                &DraftDetails {
+                    tax_note: Some(Some(note)),
+                    ..Default::default()
+                },
             )?;
         }
-        self.store.add_item(
-            &inv_id,
-            &format!("Billable Development ({project})"),
-            hours,
-            rate_cents,
-            0.20,
-        )?;
-        Ok(Some(inv_id))
+        if !vat_known {
+            self.store.append_draft_note(inv_id, VAT_ASSUMED_NOTE)?;
+        }
+        Ok(())
     }
 
     /// One invoice for a shop order. When the event says which VAT applies
@@ -547,6 +601,34 @@ impl BillService {
             )?;
         }
         Ok(None)
+    }
+}
+
+/// Note on a contract or timesheet draft whose event gave no VAT rate.
+const VAT_ASSUMED_NOTE: &str =
+    "USt-Satz nicht gemeldet: 20 % eingesetzt, vor dem Ausstellen prüfen.";
+
+/// Tax rate, tax note and whether the sender gave the VAT, for
+/// `contract.signed` and `timesheet.approved`. `reverse_charge: true` gives
+/// 0 % with the reverse-charge note; `vat_pct` may be 0, 10, 13 or 20.
+/// Without either, 20 % is used and the flag is false, so the draft carries
+/// a note to check the rate before it is issued. These invoices are never
+/// issued automatically.
+fn event_vat(
+    kind: &str,
+    p: &serde_json::Value,
+) -> Result<(f64, Option<TaxNote>, bool), BillCoreError> {
+    if p.get("reverse_charge").and_then(serde_json::Value::as_bool) == Some(true) {
+        return Ok((0.0, Some(TaxNote::ReverseCharge), true));
+    }
+    match p.get("vat_pct") {
+        None | Some(serde_json::Value::Null) => Ok((0.20, None, false)),
+        Some(v) => match v.as_i64() {
+            Some(pct) if [0, 10, 13, 20].contains(&pct) => Ok((pct as f64 / 100.0, None, true)),
+            _ => Err(BillCoreError::Validation(format!(
+                "{kind} vat_pct {v} is not 0, 10, 13 or 20"
+            ))),
+        },
     }
 }
 
@@ -811,6 +893,144 @@ mod tests {
             return Err(format!("failed {}", failed.len()));
         }
 
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
+    fn contract_and_timesheet_vat_dedupe_and_rollover() -> Result<(), String> {
+        let root = std::env::temp_dir().join(format!("billcraft-tsvat-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+        let store = BillStore::open_in_memory().map_err(|e| e.to_string())?;
+        store
+            .save_xrechnung_party(
+                "seller",
+                &XrParty {
+                    name: "Joe Mocky e.U.".into(),
+                    street: "Gasse 2".into(),
+                    city: "Wien".into(),
+                    postcode: "1090".into(),
+                    country: "AT".into(),
+                    email: "joe@example.test".into(),
+                    vat_id: Some("ATU12345678".into()),
+                    phone: None,
+                    iban: None,
+                    buyer_reference: None,
+                    peppol_scheme: None,
+                    peppol_id: None,
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        let service = BillService::new(store, Some(Bus::new(&root)));
+        let bus = service.bus().ok_or("bus")?;
+        let emit = |source: &str, kind: &str, payload: serde_json::Value| {
+            bus.emit(source, "billcraft", kind, payload)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        };
+        let ts1 = json!({"project": "Helm", "hours": 1.0, "rate_cents": 10000,
+                         "vat_pct": 13, "timesheet_id": "T-1"});
+        emit("teamcraft", "timesheet.approved", ts1.clone())?;
+        emit("teamcraft", "timesheet.approved", ts1)?;
+        emit(
+            "contractcraft",
+            "contract.signed",
+            json!({"contract_id": "C-RC", "customer": "Hannes Mockinger GmbH",
+                   "value_cents": 50000, "reverse_charge": true}),
+        )?;
+        emit(
+            "contractcraft",
+            "contract.signed",
+            json!({"contract_id": "C-NO", "customer": "Ada GmbH", "value_cents": 10000}),
+        )?;
+        emit(
+            "contractcraft",
+            "contract.signed",
+            json!({"contract_id": "C-BAD", "customer": "Ada GmbH",
+                   "value_cents": 10000, "vat_pct": 19}),
+        )?;
+        service.drain_inbox().map_err(|e| e.to_string())?;
+
+        let base = format!("INV-TS-Helm-{}", Local::now().format("%Y%m%d"));
+        let ts = service
+            .store()
+            .get_invoice(&base)
+            .map_err(|e| e.to_string())?;
+        if ts.gross_cents != 11_300 {
+            return Err(format!(
+                "timesheet sent twice billed {} cents",
+                ts.gross_cents
+            ));
+        }
+        let rc = service
+            .store()
+            .get_invoice("INV-C-RC")
+            .map_err(|e| e.to_string())?;
+        if rc.tax_cents != 0 || rc.tax_note.as_deref() != Some("reverse_charge") {
+            return Err(format!("reverse charge contract {rc:?}"));
+        }
+        if rc.notes.unwrap_or_default().contains(VAT_ASSUMED_NOTE) {
+            return Err("reverse charge contract flagged as unknown VAT".into());
+        }
+        let no = service
+            .store()
+            .get_invoice("INV-C-NO")
+            .map_err(|e| e.to_string())?;
+        if no.gross_cents != 12_000 || !no.notes.unwrap_or_default().contains(VAT_ASSUMED_NOTE) {
+            return Err("contract without a rate has no check note".into());
+        }
+        if service.store().get_invoice("INV-C-BAD").is_ok() {
+            return Err("vat_pct 19 was accepted".into());
+        }
+
+        // Issue the day's timesheet invoice; the next approval must not fail.
+        service
+            .store()
+            .set_draft_details(
+                &base,
+                &DraftDetails {
+                    supply_date: Some(Local::now().date_naive()),
+                    ..Default::default()
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        service.issue_invoice(&base).map_err(|e| e.to_string())?;
+        emit(
+            "teamcraft",
+            "timesheet.approved",
+            json!({"project": "Helm", "hours": 1.0, "rate_cents": 10000,
+                   "vat_pct": 13, "timesheet_id": "T-1"}),
+        )?;
+        emit(
+            "teamcraft",
+            "timesheet.approved",
+            json!({"project": "Helm", "hours": 2.0, "rate_cents": 10000, "timesheet_id": "T-2"}),
+        )?;
+        let summary = service.drain_inbox().map_err(|e| e.to_string())?;
+        let next = format!("{base}-2");
+        if summary.created_invoices != vec![next.clone()] {
+            return Err(format!(
+                "second drain created {:?}",
+                summary.created_invoices
+            ));
+        }
+        let rolled = service
+            .store()
+            .get_invoice(&next)
+            .map_err(|e| e.to_string())?;
+        if rolled.status != InvoiceStatus::Draft
+            || rolled.gross_cents != 24_000
+            || !rolled.notes.unwrap_or_default().contains(VAT_ASSUMED_NOTE)
+        {
+            return Err(format!("rolled-over draft {}", rolled.gross_cents));
+        }
+        let failed = bus
+            .history("billcraft", EventState::Failed, 10)
+            .map_err(|e| e.to_string())?;
+        if failed.len() != 1 {
+            return Err(format!("failed events {failed:?}"));
+        }
         let _ = fs::remove_dir_all(&root);
         Ok(())
     }

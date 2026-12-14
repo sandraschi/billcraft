@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (2026-12-14)
+- `contract.signed` and `timesheet.approved` no longer hardcode 20 % VAT: they read `vat_pct`
+  (0, 10, 13, 20) or `reverse_charge` (0 % with the reverse-charge note). Without either they
+  still use 20 % but now add a note to the draft to check the rate, like shop orders. A
+  `vat_pct` outside those rates is rejected.
+- `timesheet.approved` after the day's timesheet invoice was issued no longer fails with
+  LOCKED: the hours go to a new draft `INV-TS-<project>-<date>-2` (then `-3`, ...).
+- A `timesheet.approved` with a `timesheet_id` that arrives twice is billed once; the line
+  names the timesheet. Without a `timesheet_id` a repeated event still adds its hours again.
+
 ## [0.2.0] - 2026-12-14
 
 Everything below up to the 0.1.0 release (2026-11-13) ships in 0.2.0.

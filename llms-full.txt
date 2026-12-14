@@ -30,7 +30,7 @@ The numbered list below is from an earlier design and does not match the tool na
 ## Event Bus Protocol
 
 - Inbox: `%LOCALAPPDATA%\craft-biz-bus\billcraft\inbox\`
-  - Handled events: `contract.signed` (triggers recurring subscription profile), `timesheet.approved` (appends billable hours line items).
+  - Handled events: `contract.signed` (draft invoice `INV-<contract_id>` for `value_cents`), `timesheet.approved` (appends billable hours line items to the project's draft of the day, `INV-TS-<project>-<date>`; once that is issued, to `-2`, `-3`, ...). Both take the VAT from `vat_pct` (0, 10, 13, 20) or `reverse_charge`; without either they use 20 % and note on the draft to check it. They are never issued automatically. A `timesheet_id` makes a repeated timesheet a no-op. Also `quote.accepted` and the ShopCraft channels (see README).
 - Outbox emissions: `invoice.issued`, `invoice.paid`, `invoice.overdue`.
 
 ## MCP tools served (2026-12-14)
