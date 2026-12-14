@@ -30,7 +30,8 @@ e-mails a customer and never touches your bank account.
   Kleinunternehmer, reverse charge, intra-EU supply, export and exempt supplies.
 - **Printable invoice** (HTML, A4) to print or save as PDF from the browser.
 - **Subscriptions**: recurring monthly or yearly invoices.
-- **ebInterface 6.1** export (Austria) and **XRechnung 3.0.2** (UBL) export.
+- **ebInterface 6.1** export (Austria) and **XRechnung 3.0.2** (UBL) export; a Storno exports as
+  an XRechnung CreditNote. Which format you need, and what Peppol is: `docs/E_INVOICING.md`.
 - **Peppol send** over AS4 when an access point certificate is configured.
 - **SEPA direct debit** batches (`pain.008.001.02`).
 - **Retention**: retention period stamped at issue, and legal holds with an audit trail.
@@ -78,7 +79,11 @@ batches are a CLI command (`billcraft export-sepa`), not an MCP tool.
 ## Tips & Tricks
 
 - Prices are Austrian format: `150,00` or `1.250,50`.
-- Store the buyer's address and Peppol id before you export XRechnung.
+- Store the buyer's address and Peppol id before you export XRechnung (`billcraft party`). A
+  German authority gives you a Leitweg-ID: that is the buyer reference.
+- E-invoices: Austrian federal government wants ebInterface; German authorities, and German
+  business customers from 2027/2028, want XRechnung (or ZUGFeRD, which BillCraft does not write).
+  Other customers are fine with the printed invoice. Details in `docs/E_INVOICING.md`.
 - Use subscriptions for anything billed every month instead of copying invoices.
 - Drain the inbox after a shop day; each order becomes one paid invoice.
 - `.\start.ps1 -Smoke` checks the app and its menus without opening a window.

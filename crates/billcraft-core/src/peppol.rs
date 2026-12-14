@@ -31,7 +31,12 @@ pub struct PeppolOutcome {
 }
 
 pub trait PeppolTransport {
-    fn lookup_endpoint(&self, scheme: &str, participant: &str) -> Result<String, BillCoreError>;
+    fn lookup_endpoint(
+        &self,
+        scheme: &str,
+        participant: &str,
+        document_type: &str,
+    ) -> Result<String, BillCoreError>;
     fn post(
         &self,
         endpoint: &str,
@@ -77,7 +82,8 @@ fn send_prepared<T: PeppolTransport>(
     material: &SigningMaterial,
 ) -> Result<PeppolOutcome, BillCoreError> {
     let (sender, scheme, participant) = receiver_from_package(&row.package)?;
-    let endpoint = match transport.lookup_endpoint(&scheme, &participant) {
+    let document_type = document_type_from_package(&row.package)?;
+    let endpoint = match transport.lookup_endpoint(&scheme, &participant, &document_type) {
         Ok(url) => url,
         Err(error) => {
             let updated = store.update_peppol_outbox(
@@ -90,8 +96,13 @@ fn send_prepared<T: PeppolTransport>(
             return Ok(outcome_from(&updated, &error.to_string()));
         }
     };
-    let (body, content_type) =
-        as4_message(&row, material, &sender, &format!("{scheme}:{participant}"))?;
+    let (body, content_type) = as4_message(
+        &row,
+        material,
+        &sender,
+        &format!("{scheme}:{participant}"),
+        &document_type,
+    )?;
     let _ = store.update_peppol_outbox(row.id, "sent", Some(&endpoint), None, None)?;
     let response = match transport.post(&endpoint, &body, &content_type) {
         Ok(bytes) => bytes,
@@ -167,10 +178,11 @@ fn as4_message(
     material: &SigningMaterial,
     sender: &str,
     receiver: &str,
+    document_type: &str,
 ) -> Result<(Vec<u8>, String), BillCoreError> {
     let gz = gzip(row.package.as_bytes())?;
     let cid = format!("payload-{}", row.id);
-    let user_message = user_message(&row.message_id, &cid, sender, receiver);
+    let user_message = user_message(&row.message_id, &cid, sender, receiver, document_type);
     let digest = sha256_b64(user_message.as_bytes());
     let signed_info = signed_info(&digest);
     let signature = sign_pkcs1(&material.key_pem, signed_info.as_bytes())?;
@@ -189,7 +201,13 @@ fn as4_message(
     Ok((body, content_type))
 }
 
-fn user_message(message_id: &str, cid: &str, sender: &str, receiver: &str) -> String {
+fn user_message(
+    message_id: &str,
+    cid: &str,
+    sender: &str,
+    receiver: &str,
+    document_type: &str,
+) -> String {
     let stamp = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ");
     format!(
         "<eb:UserMessage xmlns:eb=\"http://docs.oasis-open.org/ebxml-msg/ebms/v3.0/ns/core/200704/\" wsu:Id=\"msg-{id}\" xmlns:wsu=\"http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd\">\
@@ -200,7 +218,7 @@ fn user_message(message_id: &str, cid: &str, sender: &str, receiver: &str) -> St
 </eb:PartyInfo>\
 <eb:CollaborationInfo>\
 <eb:Service type=\"cenbii-procid-ubl\">urn:fdc:peppol.eu:2017:poacc:billing:01:1.0</eb:Service>\
-<eb:Action>urn:oasis:names:specification:ubl:schema:xsd:Invoice-2</eb:Action>\
+<eb:Action>busdox-docid-qns::{action}</eb:Action>\
 <eb:ConversationId>{id}</eb:ConversationId>\
 </eb:CollaborationInfo>\
 <eb:PayloadInfo><eb:PartInfo href=\"cid:{cid}\"><eb:PartProperties>\
@@ -212,7 +230,20 @@ fn user_message(message_id: &str, cid: &str, sender: &str, receiver: &str) -> St
         cid = xml_text(cid),
         sender = xml_text(sender),
         receiver = xml_text(receiver),
+        action = xml_text(document_type),
     )
+}
+
+/// The Peppol document type id the package was prepared with (SBDH scope
+/// DOCUMENTID), so an Invoice and a CreditNote are routed as what they are.
+fn document_type_from_package(package: &str) -> Result<String, BillCoreError> {
+    package
+        .split("<Type>DOCUMENTID</Type><InstanceIdentifier>")
+        .nth(1)
+        .and_then(|rest| rest.split('<').next())
+        .map(|id| id.trim().replace("&amp;", "&"))
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| BillCoreError::Validation("prepared package has no document type id".into()))
 }
 
 fn signed_info(digest_b64: &str) -> String {
@@ -311,13 +342,18 @@ impl LivePeppol {
 }
 
 impl PeppolTransport for LivePeppol {
-    fn lookup_endpoint(&self, scheme: &str, participant: &str) -> Result<String, BillCoreError> {
+    fn lookup_endpoint(
+        &self,
+        scheme: &str,
+        participant: &str,
+        document_type: &str,
+    ) -> Result<String, BillCoreError> {
         let url = format!(
             "{}/iso6523-actorid-upis::{}:{}/services/busdox-docid-qns::{}",
             self.smp_base,
             percent_encode(scheme),
             percent_encode(participant),
-            percent_encode("urn:oasis:names:specification:ubl:schema:xsd:Invoice-2")
+            percent_encode(document_type)
         );
         let body = http_get(&url)?;
         endpoint_uri(&body)
@@ -425,6 +461,7 @@ mod tests {
     struct Stub {
         receipt: bool,
         seen: RefCell<Vec<u8>>,
+        doc_types: RefCell<Vec<String>>,
     }
 
     impl PeppolTransport for Stub {
@@ -432,7 +469,9 @@ mod tests {
             &self,
             scheme: &str,
             participant: &str,
+            document_type: &str,
         ) -> Result<String, BillCoreError> {
+            self.doc_types.borrow_mut().push(document_type.to_string());
             if scheme == "0204" && participant == "04011000-12345-03" {
                 Ok("https://ap.example.test/as4".into())
             } else {
@@ -542,6 +581,7 @@ mod tests {
         let ok = Stub {
             receipt: true,
             seen: RefCell::new(Vec::new()),
+            doc_types: RefCell::new(Vec::new()),
         };
         let accepted = service
             .peppol_send_with("INV-S", &ok, &material)
@@ -554,6 +594,14 @@ mod tests {
         if !posted.contains("<ds:SignatureValue>") || !posted.contains("application/gzip") {
             return Err("AS4 body is missing the signature or the gzip part".into());
         }
+        let invoice_doc = "urn:oasis:names:specification:ubl:schema:xsd:Invoice-2::Invoice##urn:cen.eu:en16931:2017#compliant#urn:xeinkauf.de:kosit:xrechnung_3.0::2.1";
+        if ok.doc_types.borrow().as_slice() != [invoice_doc.to_string()]
+            || !posted.contains(&format!(
+                "<eb:Action>busdox-docid-qns::{invoice_doc}</eb:Action>"
+            ))
+        {
+            return Err(format!("document type {:?}", ok.doc_types.borrow()));
+        }
         if !is_as4_receipt("<html>no</html>", &accepted.message_id) && accepted.status == "accepted"
         {
             let store = BillStore::open_in_memory().map_err(|e| e.to_string())?;
@@ -562,6 +610,7 @@ mod tests {
             let bad = Stub {
                 receipt: false,
                 seen: RefCell::new(Vec::new()),
+                doc_types: RefCell::new(Vec::new()),
             };
             let failed = service
                 .peppol_send_with("INV-S", &bad, &material)

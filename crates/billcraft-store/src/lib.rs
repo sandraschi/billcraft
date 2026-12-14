@@ -2642,12 +2642,43 @@ th{border-bottom:1.5px solid #111}td.n,th.n{text-align:right}tr.sum td{border-to
     /// EndpointID is the Peppol participant, not the email address.
     pub fn export_xrechnung(&self, invoice_id: &str) -> Result<String, BillStoreError> {
         let inv = self.issued_for_export(invoice_id, "XRechnung")?;
-        if inv.is_storno() {
-            return Err(BillStoreError::Validation(
-                "a Storno is not exported as XRechnung yet; use ebInterface (CreditMemo) or the printed Storno".into(),
-            ));
-        }
         let items = self.get_items(&inv.id)?;
+        // A Storno goes out as a UBL CreditNote (type 381) that names the
+        // invoice it cancels. The Storno stores its amounts negated; a
+        // CreditNote states the credited amounts as positive numbers.
+        let credit = inv.is_storno();
+        let original = if credit {
+            let orig = inv.cancels.as_deref().ok_or_else(|| {
+                BillStoreError::Validation("Storno does not name the invoice it cancels".into())
+            })?;
+            Some(self.get_invoice(orig)?)
+        } else {
+            None
+        };
+        let (inv, items) = if credit {
+            credit_view(inv, items)
+        } else {
+            (inv, items)
+        };
+        let (root, root_ns, type_tag, type_code, line_tag, qty_tag) = if credit {
+            (
+                "CreditNote",
+                UBL_CREDIT_NOTE_NS,
+                "CreditNoteTypeCode",
+                "381",
+                "CreditNoteLine",
+                "CreditedQuantity",
+            )
+        } else {
+            (
+                "Invoice",
+                UBL_INVOICE_NS,
+                "InvoiceTypeCode",
+                "380",
+                "InvoiceLine",
+                "InvoicedQuantity",
+            )
+        };
         let note = inv.tax_note.as_deref().and_then(|n| TaxNote::parse(n).ok());
         if items.is_empty() {
             return Err(BillStoreError::Validation(
@@ -2684,8 +2715,10 @@ th{border-bottom:1.5px solid #111}td.n,th.n{text-align:right}tr.sum td{border-to
         let currency = &inv.currency;
         let mut xml = String::new();
         xml.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
-        xml.push_str("<ubl:Invoice xmlns:ubl=\"urn:oasis:names:specification:ubl:schema:xsd:Invoice-2\" xmlns:cac=\"urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2\" xmlns:cbc=\"urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2\">\n");
-        xml.push_str("  <cbc:CustomizationID>urn:cen.eu:en16931:2017#compliant#urn:xeinkauf.de:kosit:xrechnung_3.0</cbc:CustomizationID>\n");
+        xml.push_str(&format!("<ubl:{root} xmlns:ubl=\"{root_ns}\" xmlns:cac=\"urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2\" xmlns:cbc=\"urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2\">\n"));
+        xml.push_str(&format!(
+            "  <cbc:CustomizationID>{XRECHNUNG_CUSTOMIZATION}</cbc:CustomizationID>\n"
+        ));
         xml.push_str(
             "  <cbc:ProfileID>urn:fdc:peppol.eu:2017:poacc:billing:01:1.0</cbc:ProfileID>\n",
         );
@@ -2697,8 +2730,11 @@ th{border-bottom:1.5px solid #111}td.n,th.n{text-align:right}tr.sum td{border-to
             "  <cbc:IssueDate>{}</cbc:IssueDate>\n",
             inv.issue_date
         ));
-        xml.push_str(&format!("  <cbc:DueDate>{}</cbc:DueDate>\n", inv.due_date));
-        xml.push_str("  <cbc:InvoiceTypeCode>380</cbc:InvoiceTypeCode>\n");
+        // UBL 2.1 has no document-level due date on a CreditNote.
+        if !credit {
+            xml.push_str(&format!("  <cbc:DueDate>{}</cbc:DueDate>\n", inv.due_date));
+        }
+        xml.push_str(&format!("  <cbc:{type_tag}>{type_code}</cbc:{type_tag}>\n"));
         xml.push_str(&format!(
             "  <cbc:DocumentCurrencyCode>{}</cbc:DocumentCurrencyCode>\n",
             xml_escape(currency)
@@ -2712,6 +2748,19 @@ th{border-bottom:1.5px solid #111}td.n,th.n{text-align:right}tr.sum td{border-to
             xml.push_str(&format!("    <cbc:StartDate>{from}</cbc:StartDate>\n"));
             xml.push_str(&format!("    <cbc:EndDate>{to}</cbc:EndDate>\n"));
             xml.push_str("  </cac:InvoicePeriod>\n");
+        }
+        if let Some(orig) = &original {
+            // BT-25 / BT-26: the invoice this CreditNote cancels.
+            xml.push_str("  <cac:BillingReference>\n    <cac:InvoiceDocumentReference>\n");
+            xml.push_str(&format!(
+                "      <cbc:ID>{}</cbc:ID>\n",
+                xml_escape(orig.display_number())
+            ));
+            xml.push_str(&format!(
+                "      <cbc:IssueDate>{}</cbc:IssueDate>\n",
+                orig.issue_date
+            ));
+            xml.push_str("    </cac:InvoiceDocumentReference>\n  </cac:BillingReference>\n");
         }
         xml.push_str(&party_xml(
             "AccountingSupplierParty",
@@ -2744,26 +2793,54 @@ th{border-bottom:1.5px solid #111}td.n,th.n{text-align:right}tr.sum td{border-to
                 ));
             }
         }
+        // Invoice: SEPA credit transfer to the seller. CreditNote: the money
+        // goes back to the customer, to their IBAN when it is known.
+        let refund_iban = inv
+            .customer_iban
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let account = if credit {
+            refund_iban
+        } else {
+            Some(seller_iban)
+        };
         xml.push_str("  <cac:PaymentMeans>\n");
-        xml.push_str("    <cbc:PaymentMeansCode>58</cbc:PaymentMeansCode>\n");
-        xml.push_str("    <cac:PayeeFinancialAccount>\n");
-        xml.push_str(&format!(
-            "      <cbc:ID>{}</cbc:ID>\n",
-            xml_escape(seller_iban)
-        ));
-        xml.push_str("    </cac:PayeeFinancialAccount>\n");
+        match account {
+            Some(iban) => {
+                xml.push_str("    <cbc:PaymentMeansCode>58</cbc:PaymentMeansCode>\n");
+                xml.push_str("    <cac:PayeeFinancialAccount>\n");
+                xml.push_str(&format!("      <cbc:ID>{}</cbc:ID>\n", xml_escape(iban)));
+                xml.push_str("    </cac:PayeeFinancialAccount>\n");
+            }
+            None => xml.push_str("    <cbc:PaymentMeansCode>1</cbc:PaymentMeansCode>\n"),
+        }
         xml.push_str("  </cac:PaymentMeans>\n");
+        if let Some(orig) = &original {
+            xml.push_str(&format!(
+                "  <cac:PaymentTerms>\n    <cbc:Note>{}</cbc:Note>\n  </cac:PaymentTerms>\n",
+                xml_escape(&format!(
+                    "Storno zu Rechnung {} vom {}. Der Betrag wird erstattet oder verrechnet.",
+                    orig.display_number(),
+                    orig.issue_date.format("%d.%m.%Y")
+                ))
+            ));
+        }
         xml.push_str(&tax_and_totals(&inv, &items, note));
         let nets = line_nets(&items, inv.prices_gross);
         for (it, net) in items.iter().zip(nets.iter().copied()) {
             let line = money(net);
+            // BR-27: the item price is never negative. A discount line
+            // (negative price) is written as a positive price with a negative
+            // quantity; the line amount is the same.
+            let it = &positive_price(it);
             let price = unit_net_price(it, net, 4);
             let percent = tax_percent(it.tax_rate);
             let qty = format_qty(it.quantity);
-            xml.push_str("  <cac:InvoiceLine>\n");
+            xml.push_str(&format!("  <cac:{line_tag}>\n"));
             xml.push_str(&format!("    <cbc:ID>{}</cbc:ID>\n", it.position));
             xml.push_str(&format!(
-                "    <cbc:InvoicedQuantity unitCode=\"C62\">{qty}</cbc:InvoicedQuantity>\n"
+                "    <cbc:{qty_tag} unitCode=\"C62\">{qty}</cbc:{qty_tag}>\n"
             ));
             xml.push_str(&format!(
                 "    <cbc:LineExtensionAmount currencyID=\"{currency}\">{line}</cbc:LineExtensionAmount>\n"
@@ -2787,9 +2864,9 @@ th{border-bottom:1.5px solid #111}td.n,th.n{text-align:right}tr.sum td{border-to
                 "      <cbc:PriceAmount currencyID=\"{currency}\">{price}</cbc:PriceAmount>\n"
             ));
             xml.push_str("    </cac:Price>\n");
-            xml.push_str("  </cac:InvoiceLine>\n");
+            xml.push_str(&format!("  </cac:{line_tag}>\n"));
         }
-        xml.push_str("</ubl:Invoice>\n");
+        xml.push_str(&format!("</ubl:{root}>\n"));
         Ok(xml)
     }
 
@@ -3323,6 +3400,7 @@ fn peppol_message_id(invoice_id: &str) -> String {
 
 fn wrap_sbdh(ubl: &str, message_id: &str, sender: &str, receiver: &str) -> String {
     let body = strip_xml_decl(ubl);
+    let (standard, root, doc_id) = peppol_document_type(ubl);
     let created = Utc::now().format("%Y-%m-%dT%H:%M:%SZ");
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
@@ -3332,15 +3410,15 @@ fn wrap_sbdh(ubl: &str, message_id: &str, sender: &str, receiver: &str) -> Strin
     <Sender><Identifier Authority=\"iso6523-actorid-upis\">{sender}</Identifier></Sender>\n\
     <Receiver><Identifier Authority=\"iso6523-actorid-upis\">{receiver}</Identifier></Receiver>\n\
     <DocumentIdentification>\n\
-      <Standard>urn:oasis:names:specification:ubl:schema:xsd:Invoice-2</Standard>\n\
+      <Standard>{standard}</Standard>\n\
       <TypeVersion>2.1</TypeVersion>\n\
       <InstanceIdentifier>{message_id}</InstanceIdentifier>\n\
-      <Type>Invoice</Type>\n\
+      <Type>{root}</Type>\n\
       <CreationDateAndTime>{created}</CreationDateAndTime>\n\
     </DocumentIdentification>\n\
     <BusinessScope>\n\
-      <Scope><Type>DOCUMENTID</Type><InstanceIdentifier>urn:oasis:names:specification:ubl:schema:xsd:Invoice-2</InstanceIdentifier></Scope>\n\
-      <Scope><Type>PROCESSID</Type><InstanceIdentifier>urn:fdc:peppol.eu:2017:poacc:billing:01:1.0</InstanceIdentifier></Scope>\n\
+      <Scope><Type>DOCUMENTID</Type><InstanceIdentifier>{doc_id}</InstanceIdentifier><Identifier>busdox-docid-qns</Identifier></Scope>\n\
+      <Scope><Type>PROCESSID</Type><InstanceIdentifier>urn:fdc:peppol.eu:2017:poacc:billing:01:1.0</InstanceIdentifier><Identifier>cenbii-procid-ubl</Identifier></Scope>\n\
     </BusinessScope>\n\
   </StandardBusinessDocumentHeader>\n\
 {body}\n\
@@ -3458,6 +3536,52 @@ fn party_xml(
     xml.push_str("    </cac:Party>\n");
     xml.push_str(&format!("  </cac:{tag}>\n"));
     xml
+}
+
+const UBL_INVOICE_NS: &str = "urn:oasis:names:specification:ubl:schema:xsd:Invoice-2";
+const UBL_CREDIT_NOTE_NS: &str = "urn:oasis:names:specification:ubl:schema:xsd:CreditNote-2";
+const XRECHNUNG_CUSTOMIZATION: &str =
+    "urn:cen.eu:en16931:2017#compliant#urn:xeinkauf.de:kosit:xrechnung_3.0";
+
+/// Peppol document type id of a UBL document BillCraft wrote: namespace,
+/// root element, CustomizationID and UBL version, for example
+/// `urn:oasis:...:Invoice-2::Invoice##urn:cen.eu:...:xrechnung_3.0::2.1`.
+/// Returns the namespace, the root name and the id.
+pub fn peppol_document_type(ubl: &str) -> (&'static str, &'static str, String) {
+    let (ns, root) = if ubl.contains("<ubl:CreditNote") {
+        (UBL_CREDIT_NOTE_NS, "CreditNote")
+    } else {
+        (UBL_INVOICE_NS, "Invoice")
+    };
+    (
+        ns,
+        root,
+        format!("{ns}::{root}##{XRECHNUNG_CUSTOMIZATION}::2.1"),
+    )
+}
+
+/// A Storno with its amounts turned positive, as a CreditNote states them.
+/// The Storno stores negated quantities (and so negated line totals).
+fn credit_view(mut inv: Invoice, mut items: Vec<InvoiceItem>) -> (Invoice, Vec<InvoiceItem>) {
+    inv.net_cents = -inv.net_cents;
+    inv.tax_cents = -inv.tax_cents;
+    inv.gross_cents = -inv.gross_cents;
+    for it in &mut items {
+        it.quantity = -it.quantity;
+        it.total_cents = -it.total_cents;
+    }
+    (inv, items)
+}
+
+/// The same line with a non-negative unit price: a negative price becomes a
+/// positive price with the quantity negated, so the line total is unchanged.
+fn positive_price(it: &InvoiceItem) -> InvoiceItem {
+    let mut it = it.clone();
+    if it.unit_price_cents < 0 {
+        it.unit_price_cents = -it.unit_price_cents;
+        it.quantity = -it.quantity;
+    }
+    it
 }
 
 fn ubl_category(bp: i64, note: Option<TaxNote>) -> &'static str {
@@ -4009,8 +4133,12 @@ mod tests {
         {
             return Err(eb);
         }
-        if store.export_xrechnung(&st.id).is_ok() {
-            return Err("storno XRechnung is not supported yet".into());
+        // The Storno's XRechnung CreditNote is checked in
+        // storno_exports_as_xrechnung_credit_note; here the test buyer has
+        // no XRechnung party, so the export names what is missing.
+        match store.export_xrechnung(&st.id) {
+            Err(BillStoreError::Validation(m)) if m.contains("party") => {}
+            other => return Err(format!("storno XRechnung without buyer party: {other:?}")),
         }
         let html = store.export_html(&st.id).map_err(|e| e.to_string())?;
         if !html.contains("Stornorechnung GS-2026-00001")
@@ -4209,6 +4337,134 @@ mod tests {
         assert!(xr.contains("xrechnung_3.0"));
     }
 
+    /// An issued invoice with a discount line (negative price) and its
+    /// Storno; returns both XRechnung documents (Invoice, CreditNote).
+    #[allow(clippy::unwrap_used)]
+    fn storno_fixture_xrechnung() -> (String, String) {
+        let store = BillStore::open_in_memory().unwrap();
+        store
+            .create_invoice(
+                "DISC-001",
+                "cust_acme",
+                "ACME Corp GmbH",
+                "finance@acme.at",
+                None,
+                Some("DE75512108001245126199"),
+                None,
+                NaiveDate::from_ymd_opt(2026, 11, 2).unwrap(),
+                NaiveDate::from_ymd_opt(2026, 11, 16).unwrap(),
+                None,
+            )
+            .unwrap();
+        store
+            .add_item("DISC-001", "Wartung", 2.0, 150000, 0.20)
+            .unwrap();
+        store
+            .add_item("DISC-001", "Rabatt 5 % (USt 20 %)", 1.0, -15000, 0.20)
+            .unwrap();
+        let party =
+            |name: &str, vat: Option<&str>, reference: Option<&str>, scheme: &str, id: &str| {
+                XrParty {
+                    name: name.into(),
+                    street: "Testgasse 1".into(),
+                    city: "Berlin".into(),
+                    postcode: "10115".into(),
+                    country: "DE".into(),
+                    email: "x@info.de".into(),
+                    vat_id: vat.map(str::to_string),
+                    phone: Some("+49 1234-5678".into()),
+                    iban: Some("DE79000000001234567890".into()),
+                    buyer_reference: reference.map(str::to_string),
+                    peppol_scheme: Some(scheme.into()),
+                    peppol_id: Some(id.into()),
+                }
+            };
+        store
+            .save_xrechnung_party(
+                "seller",
+                &party(
+                    "BillCraft Test Seller",
+                    Some("DE123456789"),
+                    None,
+                    "9930",
+                    "DE123456789",
+                ),
+            )
+            .unwrap();
+        store
+            .save_xrechnung_party(
+                "DISC-001",
+                &party(
+                    "ACME Corp GmbH",
+                    None,
+                    Some("04011000-12345-03"),
+                    "0204",
+                    "04011000-12345-03",
+                ),
+            )
+            .unwrap();
+        store
+            .set_draft_details(
+                "DISC-001",
+                &DraftDetails {
+                    supply_date: NaiveDate::from_ymd_opt(2026, 10, 30),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        store
+            .issue_invoice("DISC-001", &IssueOptions::default())
+            .unwrap();
+        let invoice = store.export_xrechnung("DISC-001").unwrap();
+        let st = store
+            .cancel_invoice(
+                "DISC-001",
+                "Falscher Kunde",
+                "tester",
+                NaiveDate::from_ymd_opt(2026, 11, 20),
+            )
+            .unwrap();
+        let credit = store.export_xrechnung(&st.id).unwrap();
+        (invoice, credit)
+    }
+
+    #[test]
+    fn storno_exports_as_xrechnung_credit_note() -> Result<(), String> {
+        let (invoice, credit) = storno_fixture_xrechnung();
+        // BR-27: no negative item price, also for the discount line.
+        if invoice.contains("<cbc:PriceAmount currencyID=\"EUR\">-") {
+            return Err("negative item price in the invoice".into());
+        }
+        for needle in [
+            "<ubl:CreditNote xmlns:ubl=\"urn:oasis:names:specification:ubl:schema:xsd:CreditNote-2\"",
+            "<cbc:CreditNoteTypeCode>381</cbc:CreditNoteTypeCode>",
+            "<cbc:ID>GS-2026-00001</cbc:ID>",
+            "<cac:InvoiceDocumentReference>\n      <cbc:ID>RE-2026-00001</cbc:ID>\n      <cbc:IssueDate>2026-11-02</cbc:IssueDate>",
+            // 2 x 1500.00 - 150.00 = 2850.00 net, 570.00 VAT, 3420.00 gross.
+            "<cbc:PayableAmount currencyID=\"EUR\">3420.00</cbc:PayableAmount>",
+            "<cbc:CreditedQuantity unitCode=\"C62\">2</cbc:CreditedQuantity>",
+            "<cbc:CreditedQuantity unitCode=\"C62\">-1</cbc:CreditedQuantity>",
+            // The refund goes to the customer's IBAN.
+            "<cbc:ID>DE75512108001245126199</cbc:ID>",
+            "</ubl:CreditNote>",
+        ] {
+            if !credit.contains(needle) {
+                return Err(format!("missing {needle:?} in\n{credit}"));
+            }
+        }
+        if credit.contains("<cbc:DueDate>") || credit.contains("-150.00</cbc:PriceAmount>") {
+            return Err(format!("due date or negative price in\n{credit}"));
+        }
+        let (ns, root, id) = peppol_document_type(&credit);
+        if ns != UBL_CREDIT_NOTE_NS
+            || root != "CreditNote"
+            || id != "urn:oasis:names:specification:ubl:schema:xsd:CreditNote-2::CreditNote##urn:cen.eu:en16931:2017#compliant#urn:xeinkauf.de:kosit:xrechnung_3.0::2.1"
+        {
+            return Err(format!("document type {id}"));
+        }
+        Ok(())
+    }
+
     /// The KoSIT check needs the validator jar and the XRechnung configuration
     /// in target/xrechnung-validator (scripts/fetch-kosit-validator.ps1) and
     /// Java 11+. Run with `cargo test -p billcraft-store -- --ignored`.
@@ -4218,10 +4474,13 @@ mod tests {
     fn kosit_validator_accepts_xrechnung_export() {
         let dir = std::env::temp_dir().join(format!("billcraft-xr-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
+        let (discount, credit_note) = storno_fixture_xrechnung();
         for (name, xr) in [
             ("INV-001", invoice_fixture_xrechnung()),
             ("RC-001", reverse_charge_fixture_xrechnung()),
             ("GR-001", gross_prices_fixture_xrechnung()),
+            ("DISC-001", discount),
+            ("GS-001", credit_note),
         ] {
             let xml_path = dir.join(format!("{name}.xml"));
             std::fs::write(&xml_path, &xr).unwrap();

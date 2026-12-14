@@ -142,3 +142,9 @@ Follow-up (2026-12-14, Claude Opus 5.5): contract and timesheet events now read 
 the day's invoice was issued goes to a new `-2` draft instead of failing on the lock, and a
 `timesheet_id` makes a repeated timesheet a no-op. Still open: the Steuerberater review, and a
 Storno exported as XRechnung (UBL CreditNote).
+
+Follow-up 2 (2026-12-14, Claude Opus 5.5): a Storno now exports as an XRechnung CreditNote
+(type 381, positive amounts, BillingReference to the cancelled invoice), accepted by the KoSIT
+validator. Discount lines are written with a positive price and negative quantity (BR-27), and
+Peppol packages carry the full document type id. Still open: the Steuerberater review of a sample
+invoice, which needs a person; `docs/STEUERBERATER_SAMPLE.md` says what to show.

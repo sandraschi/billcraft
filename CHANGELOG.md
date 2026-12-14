@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (2026-12-14)
+- XRechnung export of a Storno: a UBL CreditNote (type 381) with positive amounts, a
+  BillingReference to the cancelled invoice's number and date, payment terms naming it, and
+  the customer's IBAN for the refund when known. Accepted by KoSIT Validator 1.6.3 (XRechnung
+  3.0.2, configuration 2026-08-31) together with the existing fixtures.
+- `docs/E_INVOICING.md`: plain-language guide to ebInterface, XRechnung and Peppol, who needs
+  which (Austria B2G since 2014; Germany B2B receiving since 2025, sending 2027/2028), and what
+  BillCraft needs before an XRechnung export. Linked from README and HELP.
+
+### Fixed (2026-12-14, e-invoicing)
+- XRechnung: a line with a negative price (discount lines from DealCraft quotes) is written as
+  a positive price with a negative quantity. EN 16931 rule BR-27 forbids a negative item price.
+- Peppol: the SBDH DOCUMENTID, the SMP lookup and the AS4 Action now use the full Peppol
+  document type id (`...Invoice-2::Invoice##<CustomizationID>::2.1`, or the CreditNote one)
+  instead of the bare UBL namespace.
+
 ### Fixed (2026-12-14)
 - `contract.signed` and `timesheet.approved` no longer hardcode 20 % VAT: they read `vat_pct`
   (0, 10, 13, 20) or `reverse_charge` (0 % with the reverse-charge note). Without either they
