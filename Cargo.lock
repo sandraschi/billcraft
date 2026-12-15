@@ -930,8 +930,8 @@ dependencies = [
 
 [[package]]
 name = "craft-biz"
-version = "0.3.0"
-source = "git+https://github.com/sandraschi/craft-biz?tag=v0.3.0#e4e0c4f24fd7719aa9745246a7dc6200aee17066"
+version = "0.3.4"
+source = "git+https://github.com/sandraschi/craft-biz?tag=v0.3.4#4c20dbc69bd13617f3c25342d4a1fbccce9612a9"
 dependencies = [
  "chrono",
  "serde",
@@ -942,17 +942,17 @@ dependencies = [
 
 [[package]]
 name = "craft-biz-ui"
-version = "0.3.0"
-source = "git+https://github.com/sandraschi/craft-biz?tag=v0.3.0#e4e0c4f24fd7719aa9745246a7dc6200aee17066"
+version = "0.3.4"
+source = "git+https://github.com/sandraschi/craft-biz?tag=v0.3.4#4c20dbc69bd13617f3c25342d4a1fbccce9612a9"
 dependencies = [
  "craft-biz",
  "craft-i18n",
  "dejavu",
  "eframe",
  "egui",
- "egui_commonmark",
  "egui_gantt",
  "image",
+ "pulldown-cmark",
  "rfd",
  "serde",
  "serde_json",
@@ -1275,43 +1275,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "egui_commonmark"
-version = "0.26.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "00ca4b3dcc0ad039593452f7fbb46684246bf30d1920f8e7f06ee3b410ec1d9b"
-dependencies = [
- "egui",
- "egui_commonmark_backend",
- "egui_extras",
- "pulldown-cmark",
-]
-
-[[package]]
-name = "egui_commonmark_backend"
-version = "0.26.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c7ea83d05053e960b4756c0d550ca9ad23632e3d2e811f7822eb9b6b76dcd02f"
-dependencies = [
- "egui",
- "egui_extras",
- "pulldown-cmark",
-]
-
-[[package]]
-name = "egui_extras"
-version = "0.37.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "def286cf47194f3fe45b8e37c503ada7a20a64b59a903b4bc704baec943b1827"
-dependencies = [
- "ahash",
- "egui",
- "enum-map",
- "itertools",
- "log",
- "profiling",
-]
-
-[[package]]
 name = "egui_gantt"
 version = "0.1.0"
 source = "git+https://github.com/sandraschi/egui_gantt?rev=3378bc67679b615a626839ee775a49fd5831b610#3378bc67679b615a626839ee775a49fd5831b610"
@@ -1369,26 +1332,6 @@ name = "endi"
 version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
-
-[[package]]
-name = "enum-map"
-version = "3.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d4532960034c15ba2f55e9eee631040ecc473c32e6c4b200828c759840f13a06"
-dependencies = [
- "enum-map-derive",
-]
-
-[[package]]
-name = "enum-map-derive"
-version = "1.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7127272f64b3e098f7d81f350d672081b879bff896d219c42370dc858b1af9ff"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.10",
-]
 
 [[package]]
 name = "enumflags2"
