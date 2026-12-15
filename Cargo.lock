@@ -930,8 +930,8 @@ dependencies = [
 
 [[package]]
 name = "craft-biz"
-version = "0.3.4"
-source = "git+https://github.com/sandraschi/craft-biz?tag=v0.3.4#4c20dbc69bd13617f3c25342d4a1fbccce9612a9"
+version = "0.3.5"
+source = "git+https://github.com/sandraschi/craft-biz?tag=v0.3.5#a71d38c5590d1ae2f1cf646012bb036f505ea6bb"
 dependencies = [
  "chrono",
  "serde",
@@ -942,8 +942,8 @@ dependencies = [
 
 [[package]]
 name = "craft-biz-ui"
-version = "0.3.4"
-source = "git+https://github.com/sandraschi/craft-biz?tag=v0.3.4#4c20dbc69bd13617f3c25342d4a1fbccce9612a9"
+version = "0.3.5"
+source = "git+https://github.com/sandraschi/craft-biz?tag=v0.3.5#a71d38c5590d1ae2f1cf646012bb036f505ea6bb"
 dependencies = [
  "craft-biz",
  "craft-i18n",
