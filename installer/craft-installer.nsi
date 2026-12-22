@@ -50,7 +50,25 @@ Page instfiles
 UninstPage uninstConfirm
 UninstPage instfiles
 
+; A running app keeps its exe locked: SetOverwrite fails or the installer stalls. Ask the user
+; to close it (never kill it: unsaved work would be lost). Matches any process with this exe name.
+!macro ENSURE_APP_CLOSED UN
+Function ${UN}EnsureAppClosed
+  check:
+    nsExec::ExecToStack 'cmd /c tasklist /NH /FI "IMAGENAME eq ${APP_EXE}" | find /I "${APP_EXE}"'
+    Pop $0
+    Pop $1
+    StrCmp $0 "0" 0 done
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "${PRODUCT_NAME} is running. Close every ${PRODUCT_NAME} window, then press Retry." IDRETRY check
+    Abort
+  done:
+FunctionEnd
+!macroend
+!insertmacro ENSURE_APP_CLOSED ""
+!insertmacro ENSURE_APP_CLOSED "un."
+
 Section "${PRODUCT_NAME}" SEC01
+  Call EnsureAppClosed
   SetOutPath "$INSTDIR"
   SetOverwrite on
   ; Missing binaries are an error: a half-empty installer is worse than none.
@@ -79,6 +97,7 @@ Section "${PRODUCT_NAME}" SEC01
 SectionEnd
 
 Section Uninstall
+  Call un.EnsureAppClosed
   Delete "$SMPROGRAMS\${PRODUCT_NAME}\${PRODUCT_NAME}.lnk"
   Delete "$SMPROGRAMS\${PRODUCT_NAME}\Uninstall ${PRODUCT_NAME}.lnk"
   RMDir "$SMPROGRAMS\${PRODUCT_NAME}"

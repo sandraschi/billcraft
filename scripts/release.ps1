@@ -124,11 +124,17 @@ if ($cfg.CliBin -and @($cfg.CliSmoke).Count -gt 0) {
     & (Join-Path $binDir "$($cfg.CliBin).exe") @(Expand-CraftArgs $cfg.CliSmoke $smokeDb) | Out-Null; Need $LASTEXITCODE "$($cfg.CliBin) smoke"
     $smoked += 'cli'
 }
-if ($cfg.McpBin -and ($cfg.Mcpb -or @($cfg.McpSmoke).Count -gt 0)) {
+# McpInitSmoke = $true: smoke initialize even without an mcpb bundle or smoke arguments
+# (a server that takes no arguments, e.g. tethercraft-mcp).
+if ($cfg.McpBin -and ($cfg.Mcpb -or $cfg.McpInitSmoke -or @($cfg.McpSmoke).Count -gt 0)) {
     $mcpSmokeArgs = if (@($cfg.McpSmoke).Count -gt 0) { $cfg.McpSmoke } else { $cfg.McpArgs }
-    $init = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28","capabilities":{},"clientInfo":{"name":"release-smoke","version":"0"}}}'
+    $init = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"release-smoke","version":"0"}}}'
+    # Windows PowerShell 5.1 prefixes piped stdin with a UTF-8 BOM, which JSON-RPC rejects.
+    $global:OutputEncoding = [Console]::InputEncoding = New-Object System.Text.UTF8Encoding $false
     $resp = $init | & (Join-Path $binDir "$($cfg.McpBin).exe") @(Expand-CraftArgs $mcpSmokeArgs $smokeDb) 2>$null | Select-Object -First 1
-    if ($resp -notmatch '"result"') { Fail "MCP initialize returned no result: $resp" }
+    # A real answer names the protocol it agreed to; "result" alone also matched replies
+    # that were not MCP at all.
+    if ($resp -notmatch '"result"' -or $resp -notmatch '"protocolVersion"') { Fail "MCP initialize returned no MCP result: $resp" }
     $smoked += 'MCP initialize'
 }
 Remove-Item "$smokeDb*" -Force -ErrorAction SilentlyContinue  # best effort
