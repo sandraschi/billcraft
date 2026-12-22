@@ -483,7 +483,7 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
 name = "billcraft-app"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "billcraft-core",
  "billcraft-store",
@@ -499,7 +499,7 @@ dependencies = [
 
 [[package]]
 name = "billcraft-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64",
  "billcraft-store",
@@ -516,7 +516,7 @@ dependencies = [
 
 [[package]]
 name = "billcraft-mcp"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "billcraft-core",
  "billcraft-store",
@@ -530,7 +530,7 @@ dependencies = [
 
 [[package]]
 name = "billcraft-store"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "rusqlite",

@@ -5,7 +5,11 @@ All notable changes to `billcraft` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## 0.3.0 - 2026-12-22
+
+- MCP server: the protocol version is negotiated with the client instead of being hardcoded, so clients on an older protocol can connect.
+- Shared window library updated to craft-biz v0.3.7.
+- Installer: asks you to close a running app before installing or uninstalling.
 
 ### Added (2026-12-14, seller table and rules per country)
 - Table `seller` (one row) holds your company: address, UID, contact, IBAN, Peppol id, legal

@@ -1,3 +1,38 @@
+# BillCraft v0.3.0
+
+**Pre-release**, because the README has no Implemented / Partial / Planned feature matrix yet.
+
+Changes since v0.2.0.
+
+## What is new
+
+- Your company data lives in one `seller` table; existing files are migrated when opened.
+- Invoice rules follow your company's country (Austria, Germany, basic checks elsewhere) and are never mixed.
+- Warnings, not blocks, for example when a customer abroad is charged your country's VAT without a tax note.
+- XRechnung export of a cancelled invoice as a CreditNote.
+- XRechnung: discount lines no longer carry a negative price (rule BR-27). Peppol uses the full document type id.
+- Contract and timesheet events bring their own VAT rate instead of a fixed 20 %; a timesheet that arrives twice is billed once.
+- Demo invoices to business customers in France and Germany no longer charge Austrian VAT.
+- New guide to ebInterface, XRechnung and Peppol: `docs/E_INVOICING.md`.
+- MCP server: the protocol version is negotiated with the client instead of being hardcoded, so clients on an older protocol can connect.
+- Shared window library updated to craft-biz v0.3.7.
+- Installer: asks you to close a running app before installing or uninstalling.
+
+## Downloads (Windows x64)
+
+- `billcraft-0.3.0-setup.exe`: installer for your user account, no admin rights needed.
+- `billcraft-app.exe`: the desktop window.
+- `billcraft.exe`: command line and MCP server.
+- `billcraft-v0.3.0.mcpb`: extension for Claude Desktop.
+- `billcraft-0.3.0-windows-x64-portable.zip`: the same programs in one folder.
+- `SHA256SUMS.txt`: checksums.
+
+The files are not code-signed. If Windows SmartScreen warns, choose More info > Run anyway.
+
+---
+
+Earlier releases:
+
 # billcraft v0.2.0
 
 Austrian invoices and SEPA batches. Not a Registrierkasse. Local, one SQLite file. Windows x64.
