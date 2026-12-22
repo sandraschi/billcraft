@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## 0.3.0 - 2026-12-22
 
+- Fixed: headings in the standalone window showed as empty boxes, because the window never loaded the shared fonts.
 - MCP server: the protocol version is negotiated with the client instead of being hardcoded, so clients on an older protocol can connect.
 - Shared window library updated to craft-biz v0.3.7.
 - Installer: asks you to close a running app before installing or uninstalling.

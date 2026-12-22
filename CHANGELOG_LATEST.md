@@ -6,6 +6,7 @@ Changes since v0.2.0.
 
 ## What is new
 
+- Fixed: headings in the standalone window showed as empty boxes, because the window never loaded the shared fonts.
 - Your company data lives in one `seller` table; existing files are migrated when opened.
 - Invoice rules follow your company's country (Austria, Germany, basic checks elsewhere) and are never mixed.
 - Warnings, not blocks, for example when a customer abroad is charged your country's VAT without a tax note.
