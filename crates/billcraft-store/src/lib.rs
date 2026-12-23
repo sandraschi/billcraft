@@ -35,6 +35,10 @@ pub enum BillStoreError {
     Locked(String),
 }
 
+/// Why `export_sepa_direct_debit` refuses. A pain.008 file needs, per debtor,
+/// the mandate id and the date the mandate was signed; BillCraft stores neither.
+pub const SEPA_DIRECT_DEBIT_UNAVAILABLE: &str = "SEPA direct debit is not available: BillCraft has no stored mandates (mandate id and signature date) yet";
+
 /// Retention country profile. Invoices are Belege: DE 8y, AT 7y
 /// (22y for real-estate invoices), UK 6y, US 3y baseline.
 /// Stored in `meta.company_country`, default AT.
@@ -2422,11 +2426,9 @@ impl BillStore {
         ));
         if let Some(iban) = seller.iban.as_deref().filter(|i| !i.trim().is_empty()) {
             if !inv.is_storno() {
+                let iban = checked_iban(iban, "seller")?;
                 x.push_str("  <PaymentMethod>\n    <UniversalBankTransaction>\n      <BeneficiaryAccount>\n");
-                x.push_str(&format!(
-                    "        <IBAN>{}</IBAN>\n",
-                    xml_escape(iban.trim())
-                ));
+                x.push_str(&format!("        <IBAN>{}</IBAN>\n", xml_escape(&iban)));
                 x.push_str("      </BeneficiaryAccount>\n");
                 x.push_str(&format!(
                     "      <PaymentReference>{}</PaymentReference>\n",
@@ -2605,6 +2607,7 @@ th{border-bottom:1.5px solid #111}td.n,th.n{text-align:right}tr.sum td{border-to
         }
         if let (Some(s), false) = (&seller, inv.is_storno()) {
             if let Some(iban) = s.iban.as_deref().filter(|i| !i.trim().is_empty()) {
+                checked_iban(iban, "seller")?;
                 h.push_str(&format!(
                     "<p>Bitte überweisen Sie {} bis {} auf IBAN {} mit der Referenz {}.</p>\n",
                     eur(inv.gross_cents),
@@ -2637,138 +2640,23 @@ th{border-bottom:1.5px solid #111}td.n,th.n{text-align:right}tr.sum td{border-to
         Ok(h)
     }
 
-    /// Generates ISO 20022 pain.008.001.02 XML for direct bank direct debit collection.
+    /// SEPA direct debit (ISO 20022 pain.008) is not available: always returns
+    /// `SEPA_DIRECT_DEBIT_UNAVAILABLE` and builds no file.
+    ///
+    /// A collection needs the debtor's mandate id and signature date, the
+    /// sequence type and a collection date. BillCraft stores no mandates, and
+    /// a file with invented ones would be an unauthorised collection.
     pub fn export_sepa_direct_debit(
         &self,
-        invoice_ids: &[String],
-        creditor_name: &str,
-        creditor_iban: &str,
-        creditor_bic: &str,
-        creditor_id: &str,
+        _invoice_ids: &[String],
+        _creditor_name: &str,
+        _creditor_iban: &str,
+        _creditor_bic: &str,
+        _creditor_id: &str,
     ) -> Result<String, BillStoreError> {
-        let mut invoices = Vec::new();
-        for id in invoice_ids {
-            let inv = self.issued_for_export(id, "SEPA direct debit")?;
-            if inv.is_storno() || inv.status == InvoiceStatus::Canceled {
-                return Err(BillStoreError::Validation(format!(
-                    "{} is canceled or a Storno; nothing to collect",
-                    inv.display_number()
-                )));
-            }
-            invoices.push(inv);
-        }
-
-        let total_cents: i64 = invoices.iter().map(|i| i.gross_cents).sum();
-        let count = invoices.len();
-        let msg_id = format!("SEPA-DD-{}", Utc::now().format("%Y%m%d%H%M%S"));
-
-        let mut xml = String::new();
-        xml.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
-        xml.push_str("<Document xmlns=\"urn:iso:std:iso:20022:tech:xsd:pain.008.001.02\">\n");
-        xml.push_str("  <CstmrDrctDbtInitn>\n");
-        xml.push_str("    <GrpHdr>\n");
-        xml.push_str(&format!("      <MsgId>{msg_id}</MsgId>\n"));
-        xml.push_str(&format!(
-            "      <CreDtTm>{}</CreDtTm>\n",
-            Utc::now().format("%Y-%m-%dT%H:%M:%SZ")
-        ));
-        xml.push_str(&format!("      <NbOfTxs>{count}</NbOfTxs>\n"));
-        xml.push_str(&format!(
-            "      <CtrlSum>{:.2}</CtrlSum>\n",
-            total_cents as f64 / 100.0
-        ));
-        xml.push_str("      <InitgPty>\n");
-        xml.push_str(&format!("        <Nm>{}</Nm>\n", xml_escape(creditor_name)));
-        xml.push_str("      </InitgPty>\n");
-        xml.push_str("    </GrpHdr>\n");
-
-        xml.push_str("    <PmtInf>\n");
-        xml.push_str(&format!("      <PmtInfId>{msg_id}-01</PmtInfId>\n"));
-        xml.push_str("      <PmtMtd>DD</PmtMtd>\n");
-        xml.push_str("      <PmtTpInf>\n");
-        xml.push_str("        <SvcLvl><Cd>SEPA</Cd></SvcLvl>\n");
-        xml.push_str("        <LclInstrm><Cd>CORE</Cd></LclInstrm>\n");
-        xml.push_str("        <SeqTp>RCUR</SeqTp>\n");
-        xml.push_str("      </PmtTpInf>\n");
-        xml.push_str(&format!(
-            "      <ReqdColltnDt>{}</ReqdColltnDt>\n",
-            Utc::now().date_naive()
-        ));
-        xml.push_str("      <Cdtr>\n");
-        xml.push_str(&format!("        <Nm>{}</Nm>\n", xml_escape(creditor_name)));
-        xml.push_str("      </Cdtr>\n");
-        xml.push_str("      <CdtrAcct>\n");
-        xml.push_str("        <Id><IBAN>");
-        xml.push_str(creditor_iban);
-        xml.push_str("</IBAN></Id>\n");
-        xml.push_str("      </CdtrAcct>\n");
-        xml.push_str("      <CdtrAgt>\n");
-        xml.push_str("        <FinInstnId><BIC>");
-        xml.push_str(creditor_bic);
-        xml.push_str("</BIC></FinInstnId>\n");
-        xml.push_str("      </CdtrAgt>\n");
-        xml.push_str("      <CdtrSchmeId>\n");
-        xml.push_str("        <Id><SpcltySchemeId><Id>");
-        xml.push_str(creditor_id);
-        xml.push_str("</Id></SpcltySchemeId></Id>\n");
-        xml.push_str("      </CdtrSchmeId>\n");
-
-        for inv in invoices {
-            xml.push_str("      <DrctDbtTxInf>\n");
-            xml.push_str("        <PmtId>\n");
-            xml.push_str(&format!(
-                "          <EndToEndId>{}</EndToEndId>\n",
-                xml_escape(inv.display_number())
-            ));
-            xml.push_str("        </PmtId>\n");
-            xml.push_str(&format!(
-                "        <InstdAmt Ccy=\"EUR\">{:.2}</InstdAmt>\n",
-                inv.gross_cents as f64 / 100.0
-            ));
-            xml.push_str("        <DrctDbtTx>\n");
-            xml.push_str("          <MndtRltdInf>\n");
-            xml.push_str(&format!(
-                "            <MndtId>MANDATE-{}</MndtId>\n",
-                inv.customer_id
-            ));
-            xml.push_str(&format!(
-                "            <DtOfSgntr>{}</DtOfSgntr>\n",
-                inv.issue_date
-            ));
-            xml.push_str("          </MndtRltdInf>\n");
-            xml.push_str("        </DrctDbtTx>\n");
-            xml.push_str("        <DbtrAgt>\n");
-            xml.push_str(&format!(
-                "          <FinInstnId><BIC>{}</BIC></FinInstnId>\n",
-                inv.customer_bic.as_deref().unwrap_or("NOTPROVIDED")
-            ));
-            xml.push_str("        </DbtrAgt>\n");
-            xml.push_str("        <Dbtr>\n");
-            xml.push_str(&format!(
-                "          <Nm>{}</Nm>\n",
-                xml_escape(&inv.customer_name)
-            ));
-            xml.push_str("        </Dbtr>\n");
-            xml.push_str("        <DbtrAcct>\n");
-            xml.push_str(&format!(
-                "          <Id><IBAN>{}</IBAN></Id>\n",
-                inv.customer_iban.as_deref().unwrap_or("NOTPROVIDED")
-            ));
-            xml.push_str("        </DbtrAcct>\n");
-            xml.push_str("        <RmtInf>\n");
-            xml.push_str(&format!(
-                "          <Ustrd>Invoice {}</Ustrd>\n",
-                xml_escape(inv.display_number())
-            ));
-            xml.push_str("        </RmtInf>\n");
-            xml.push_str("      </DrctDbtTxInf>\n");
-        }
-
-        xml.push_str("    </PmtInf>\n");
-        xml.push_str("  </CstmrDrctDbtInitn>\n");
-        xml.push_str("</Document>\n");
-
-        Ok(xml)
+        Err(BillStoreError::Validation(
+            SEPA_DIRECT_DEBIT_UNAVAILABLE.into(),
+        ))
     }
 
     pub fn save_xrechnung_party(&self, id: &str, party: &XrParty) -> Result<(), BillStoreError> {
@@ -2976,6 +2864,7 @@ th{border-bottom:1.5px solid #111}td.n,th.n{text-align:right}tr.sum td{border-to
             .iban
             .as_deref()
             .ok_or_else(|| BillStoreError::Validation("XRechnung seller needs an IBAN".into()))?;
+        let seller_iban = checked_iban(seller_iban, "seller")?;
         let buyer_ref = buyer.buyer_reference.as_deref().ok_or_else(|| {
             BillStoreError::Validation("XRechnung buyer needs a buyer reference".into())
         })?;
@@ -3071,6 +2960,8 @@ th{border-bottom:1.5px solid #111}td.n,th.n{text-align:right}tr.sum td{border-to
             .filter(|s| !s.is_empty());
         let account = if credit {
             refund_iban
+                .map(|iban| checked_iban(iban, "customer"))
+                .transpose()?
         } else {
             Some(seller_iban)
         };
@@ -3079,7 +2970,7 @@ th{border-bottom:1.5px solid #111}td.n,th.n{text-align:right}tr.sum td{border-to
             Some(iban) => {
                 xml.push_str("    <cbc:PaymentMeansCode>58</cbc:PaymentMeansCode>\n");
                 xml.push_str("    <cac:PayeeFinancialAccount>\n");
-                xml.push_str(&format!("      <cbc:ID>{}</cbc:ID>\n", xml_escape(iban)));
+                xml.push_str(&format!("      <cbc:ID>{}</cbc:ID>\n", xml_escape(&iban)));
                 xml.push_str("    </cac:PayeeFinancialAccount>\n");
             }
             None => xml.push_str("    <cbc:PaymentMeansCode>1</cbc:PaymentMeansCode>\n"),
@@ -3864,6 +3755,49 @@ fn xml_escape(value: &str) -> String {
         .replace('"', "&quot;")
 }
 
+/// The IBAN in compact upper-case form, or a validation error naming `whose`
+/// it is. Same rules as `craft_biz::at::validate_iban` (ISO 13616 mod-97,
+/// 15 to 34 characters, Austrian IBANs exactly 20); kept here because this
+/// crate does not depend on craft-biz.
+fn checked_iban(input: &str, whose: &str) -> Result<String, BillStoreError> {
+    let bad = |why: &str| BillStoreError::Validation(format!("{whose} IBAN is not valid: {why}"));
+    let s: String = input
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .flat_map(char::to_uppercase)
+        .collect();
+    if s.len() < 15 || s.len() > 34 || !s.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err(bad("15 to 34 letters and digits are expected"));
+    }
+    let head = s.as_bytes();
+    let starts_ok = head.first().is_some_and(u8::is_ascii_uppercase)
+        && head.get(1).is_some_and(u8::is_ascii_uppercase)
+        && head.get(2).is_some_and(u8::is_ascii_digit)
+        && head.get(3).is_some_and(u8::is_ascii_digit);
+    if !starts_ok {
+        return Err(bad(
+            "it must start with a country code and two check digits",
+        ));
+    }
+    if s.starts_with("AT") && s.len() != 20 {
+        return Err(bad("an Austrian IBAN has 20 characters"));
+    }
+    let mut rem: u32 = 0;
+    for c in s.chars().skip(4).chain(s.chars().take(4)) {
+        let v = c.to_digit(36).ok_or_else(|| bad("unexpected character"))?;
+        rem = if v >= 10 {
+            (rem * 100 + v) % 97
+        } else {
+            (rem * 10 + v) % 97
+        };
+    }
+    if rem == 1 {
+        Ok(s)
+    } else {
+        Err(bad("the check digits do not match"))
+    }
+}
+
 fn party_xml(
     tag: &str,
     party: &XrParty,
@@ -4630,6 +4564,162 @@ mod tests {
         Ok(())
     }
 
+    /// An Austrian party with everything XRechnung asks for and the given IBAN.
+    fn party_with_iban(iban: Option<&str>) -> XrParty {
+        XrParty {
+            name: "Test Seller e.U.".into(),
+            street: "Testgasse 1".into(),
+            city: "Wien".into(),
+            postcode: "1010".into(),
+            country: "AT".into(),
+            email: "seller@example.test".into(),
+            vat_id: Some("ATU12345678".into()),
+            phone: Some("+43 1 2345678".into()),
+            iban: iban.map(Into::into),
+            buyer_reference: Some("04011000-12345-67".into()),
+            peppol_scheme: Some("9914".into()),
+            peppol_id: Some("ATU12345678".into()),
+        }
+    }
+
+    /// Issued invoice `id` from a seller with `seller_iban` to a customer with
+    /// `customer_iban`.
+    fn issued_with_ibans(
+        store: &BillStore,
+        id: &str,
+        seller_iban: &str,
+        customer_iban: Option<&str>,
+    ) -> Result<(), String> {
+        store
+            .save_xrechnung_party("seller", &party_with_iban(Some(seller_iban)))
+            .map_err(|e| e.to_string())?;
+        let day = NaiveDate::from_ymd_opt(2026, 11, 2).ok_or("date")?;
+        store
+            .create_invoice(
+                id,
+                "c1",
+                "Kunde GmbH",
+                "k@example.test",
+                None,
+                customer_iban,
+                None,
+                day,
+                day + chrono::Days::new(14),
+                None,
+            )
+            .map_err(|e| e.to_string())?;
+        store
+            .add_item(id, "Arbeit", 1.0, 10_000, 0.2)
+            .map_err(|e| e.to_string())?;
+        store
+            .save_xrechnung_party(id, &party_with_iban(None))
+            .map_err(|e| e.to_string())?;
+        issue_for_test(store, id)?;
+        Ok(())
+    }
+
+    #[test]
+    fn sepa_direct_debit_is_refused_until_mandates_exist() -> Result<(), String> {
+        let store = BillStore::open_in_memory().map_err(|e| e.to_string())?;
+        issued_with_ibans(
+            &store,
+            "DD-1",
+            "AT611904300234573201",
+            Some("DE75512108001245126199"),
+        )?;
+        let out = store.export_sepa_direct_debit(
+            &["DD-1".to_string()],
+            "Test Seller e.U.",
+            "AT611904300234573201",
+            "BKAUATWW",
+            "AT99ZZZ00000000001",
+        );
+        match out {
+            Ok(xml) => Err(format!("a direct debit file was built:\n{xml}")),
+            Err(e) => {
+                let msg = e.to_string();
+                if msg.contains(SEPA_DIRECT_DEBIT_UNAVAILABLE) && !msg.contains('<') {
+                    Ok(())
+                } else {
+                    Err(msg)
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn exports_refuse_a_seller_iban_that_fails_the_check() -> Result<(), String> {
+        let store = BillStore::open_in_memory().map_err(|e| e.to_string())?;
+        // Last digit of a valid IBAN changed: the mod-97 check fails.
+        issued_with_ibans(&store, "IB-1", "AT611904300234573202", None)?;
+        for (what, out) in [
+            ("ebInterface", store.export_ebinterface("IB-1")),
+            ("HTML", store.export_html("IB-1")),
+            ("XRechnung", store.export_xrechnung("IB-1")),
+        ] {
+            match out {
+                Ok(_) => return Err(format!("{what} wrote an IBAN that fails the check")),
+                Err(e) => {
+                    let msg = e.to_string();
+                    if !msg.contains("seller IBAN is not valid") {
+                        return Err(format!("{what}: {msg}"));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn credit_note_refuses_a_customer_iban_that_fails_the_check() -> Result<(), String> {
+        let store = BillStore::open_in_memory().map_err(|e| e.to_string())?;
+        issued_with_ibans(
+            &store,
+            "IB-2",
+            "AT611904300234573201",
+            Some("DE75512108001245126190"),
+        )?;
+        // The invoice itself is paid to the seller: the customer IBAN is not written.
+        store.export_xrechnung("IB-2").map_err(|e| e.to_string())?;
+        let storno = store
+            .cancel_invoice(
+                "IB-2",
+                "Falscher Kunde",
+                "tester",
+                NaiveDate::from_ymd_opt(2026, 11, 20),
+            )
+            .map_err(|e| e.to_string())?;
+        match store.export_xrechnung(&storno.id) {
+            Ok(_) => Err("the credit note wrote an IBAN that fails the check".into()),
+            Err(e) => {
+                let msg = e.to_string();
+                if msg.contains("customer IBAN is not valid") {
+                    Ok(())
+                } else {
+                    Err(msg)
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn exports_write_a_valid_iban_in_compact_form() -> Result<(), String> {
+        let store = BillStore::open_in_memory().map_err(|e| e.to_string())?;
+        issued_with_ibans(&store, "IB-3", "at61 1904 3002 3457 3201", None)?;
+        let eb = store
+            .export_ebinterface("IB-3")
+            .map_err(|e| e.to_string())?;
+        if !eb.contains("<IBAN>AT611904300234573201</IBAN>") {
+            return Err(format!("ebInterface IBAN not compact:\n{eb}"));
+        }
+        let xr = store.export_xrechnung("IB-3").map_err(|e| e.to_string())?;
+        if !xr.contains("<cbc:ID>AT611904300234573201</cbc:ID>") {
+            return Err(format!("XRechnung IBAN not compact:\n{xr}"));
+        }
+        store.export_html("IB-3").map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
     #[test]
     fn customer_is_frozen_and_html_shows_the_fields() -> Result<(), String> {
         let store = BillStore::open_in_memory().map_err(|e| e.to_string())?;
@@ -5137,17 +5227,18 @@ mod tests {
         assert!(eb.contains("<VATIdentificationNumber>ATU12345678</VATIdentificationNumber>"));
         assert!(eb.contains("<TotalGrossAmount>1800.00</TotalGrossAmount>"));
 
-        let sepa = store
-            .export_sepa_direct_debit(
-                &["INV-001".to_string()],
-                "Sandra Schipal Fleet",
-                "AT021200000123456789",
-                "BAWAGATW",
-                "AT99ZZZ00000000001",
-            )
-            .unwrap();
-        assert!(sepa.contains("<MsgId>SEPA-DD-"));
-        assert!(sepa.contains("<InstdAmt Ccy=\"EUR\">1800.00</InstdAmt>"));
+        // No mandate store yet: the direct debit export refuses.
+        let sepa = store.export_sepa_direct_debit(
+            &["INV-001".to_string()],
+            "Sandra Schipal Fleet",
+            "AT021200000123456789",
+            "BAWAGATW",
+            "AT99ZZZ00000000001",
+        );
+        assert!(
+            matches!(&sepa, Err(e) if e.to_string().contains(SEPA_DIRECT_DEBIT_UNAVAILABLE)),
+            "{sepa:?}"
+        );
 
         let xr = store.export_xrechnung("INV-001").unwrap();
         assert!(xr.contains("xrechnung_3.0"));

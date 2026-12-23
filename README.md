@@ -32,7 +32,7 @@ Installs the Windows app and the CLI (Start Menu shortcut, CLI on the user PATH)
 - **Rules per country**: your company (table `seller`) decides which national rules the issue checks use: Austrian UStG/UGB or, partly, German UStG/UStDV, never mixed. Cross-border VAT and unimplemented rules are warnings, not blocks. See `docs/INVOICE_COMPLIANCE_PLAN.md` (follow-up 3) for the table and what is still to do.
 - **Which e-invoice format, and what Peppol is**: plain-language guide in [`docs/E_INVOICING.md`](docs/E_INVOICING.md) (Austrian ebInterface vs German XRechnung, the German 2027/2028 B2B dates, what BillCraft needs before an export).
 - **Peppol send**: `billcraft peppol-send <id>` builds the SBDH and posts one AS4 message when `BILLCRAFT_AP_CERT`, `BILLCRAFT_AP_KEY`, and `BILLCRAFT_SMP_URL` are set; the SBDH, SMP lookup and AS4 Action carry the full Peppol document type id (Invoice or CreditNote). A receipt marks it accepted. Without those three, the package is prepared and not sent. BillCraft is not an access point. See `PEPPOL.md` in mcp-central-docs.
-- **ISO 20022 SEPA Direct Debit (`pain.008.001.02`)**: Automated direct debit batch XML generation with Austrian creditor identifiers.
+- **ISO 20022 SEPA Direct Debit (`pain.008.001.02`)**: disabled. BillCraft has no stored mandates (mandate id and signature date), so `billcraft export-sepa` and the store function fail with that message and write no file, and the button in the window is greyed out. Earlier versions built the file with an invented mandate; do not upload such a file to a bank.
 - **Subscription Engine**: Automated monthly and annual recurring invoice generation.
 - **Event Bus Integration**: Drains `contract.signed` from `contractcraft`, `timesheet.approved` from `teamcraft` and `quote.accepted` from `dealcraft` (draft invoice with the quote's lines, VAT rates and discount); contracts and timesheets take the VAT from `vat_pct` or `reverse_charge` and otherwise stay drafts with 20 % and a note to check it; emits `invoice.issued`, `invoice.paid`, and `invoice.overdue`.
   ShopCraft channels: `order.paid`, `ticket.issued` and `amazon.invoice_requested` become one invoice per order, issued and marked paid when the event carries the VAT (`vat_cents`, `vat_pct` or `reverse_charge`; the shop's gross total is kept exactly); without a VAT figure the order becomes a draft with 20 % included and a note to check it, and so does an order that fails the issue checks (for example a reverse-charge order without the customer's UID); `b2b.invoice_due` becomes an issued invoice due in 30 days; `ticket.refunded` cancels the ticket's invoice (with a Storno once it is issued) and sends TaskCraft a `task.requested` to book the refund. Informational kinds (`rental.booked`, `ticket.checked_in`, `sub.mandate_created`, `b2b.order_submitted`) are acknowledged; unknown kinds are rejected with a reason instead of being dropped.
@@ -40,6 +40,25 @@ Installs the Windows app and the CLI (Start Menu shortcut, CLI on the user PATH)
   - **L1 CLI**: Scriptable automation.
   - **L2 MCP**: 23 tools over stdio JSON-RPC (`billcraft tools` lists them).
   - **L3 GUI**: High-performance native desktop UI via `egui 0.37`.
+
+## Feature Matrix
+
+Status as read from the code. Implemented: built and covered by a test. Partial: built with the stated limit. Planned: not built.
+
+| Feature | Status | Notes |
+|---|---|---|
+| Gapless invoice numbering | Implemented | `RE-YYYY-NNNNN` assigned at issue, yearly reset; Storno documents in `GS-YYYY-NNNNN`. |
+| Storno (cancel with a credit document) | Implemented | Issued invoices are locked; `cancel_invoice` writes the Storno. |
+| Austrian mandatory-field checks (§ 11 UStG) | Implemented | Checked at issue. Not legal or tax advice. |
+| Printable invoice (HTML) | Implemented | A4 page; print it to PDF from a browser. |
+| IBAN check on exports | Implemented | ISO 13616 mod-97 on the seller IBAN (HTML, ebInterface, XRechnung) and on the customer IBAN of an XRechnung credit note; an invalid IBAN fails the export. |
+| ebInterface 6.1 export | Partial (not schema-validated at export) | Sample files are checked against the XSD by `scripts/validate-ebinterface.py`, outside the export. |
+| XRechnung 3.0.2 export | Partial (not schema-validated at export) | Fixtures are checked with KoSIT Validator in an ignored test, outside the export. |
+| Peppol send | Partial | Sends one AS4 message only when the access-point certificate, key and SMP address are set; otherwise the package is prepared and not sent. |
+| Subscriptions | Partial | Subscriptions are stored, listed and counted in the statistics; no code that turns a due subscription into an invoice was found. |
+| SEPA direct debit (pain.008) | Planned (disabled: no mandate store) | The export fails with an explicit message and writes no file. |
+| ZUGFeRD / Factur-X | Planned | No code. |
+| PDF output | Planned | No PDF writer; use the HTML page and print to PDF. |
 
 ## Architecture
 
@@ -52,24 +71,12 @@ Installs the Windows app and the CLI (Start Menu shortcut, CLI on the user PATH)
 
 ```powershell
 # Run smoke tests
-
-## Screenshots, Demo Videos & Walkthroughs
-
-> **Under Construction:** Full `egui` screenshots, demo videos, and interactive walkthroughs are currently under construction.
 .\start.ps1 -Smoke
 
 # Launch native desktop app
-
-## Screenshots, Demo Videos & Walkthroughs
-
-> **Under Construction:** Full `egui` screenshots, demo videos, and interactive walkthroughs are currently under construction.
 .\start.ps1
 
 # Run MCP server on stdio
-
-## Screenshots, Demo Videos & Walkthroughs
-
-> **Under Construction:** Full `egui` screenshots, demo videos, and interactive walkthroughs are currently under construction.
 .\start.ps1 -Mcp
 ```
 

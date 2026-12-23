@@ -33,7 +33,8 @@ e-mails a customer and never touches your bank account.
 - **ebInterface 6.1** export (Austria) and **XRechnung 3.0.2** (UBL) export; a Storno exports as
   an XRechnung CreditNote. Which format you need, and what Peppol is: `docs/E_INVOICING.md`.
 - **Peppol send** over AS4 when an access point certificate is configured.
-- **SEPA direct debit** batches (`pain.008.001.02`).
+- **SEPA direct debit** batches (`pain.008.001.02`): not available yet. BillCraft has no stored
+  mandates (mandate id and signature date), so the export fails with that message.
 - **Retention**: retention period stamped at issue, and legal holds with an audit trail.
 - **Inbox** for contracts, timesheets, accepted quotes and shop orders from other crafts.
 
@@ -74,7 +75,8 @@ take the invoice number (`RE-2026-00001`) or the internal reference.
 `invoice_add_item`, `invoice_set_details`, `invoice_set_address`, `invoice_check`,
 `invoice_issue`, `invoice_cancel`, `invoice_mark_paid`, `invoice_export` (html, ebinterface,
 xrechnung), `company_set` and `inbox_drain`. `billcraft tools` prints the full list. SEPA
-batches are a CLI command (`billcraft export-sepa`), not an MCP tool.
+batches are a CLI command (`billcraft export-sepa`), not an MCP tool; the command is disabled
+and fails with a message until mandates are stored.
 
 ## Tips & Tricks
 
@@ -100,7 +102,8 @@ batches are a CLI command (`billcraft export-sepa`), not an MCP tool.
 - **Peppol send posts a real message** to the receiver's access point once the certificate, key
   and SMP address are set. Check the invoice first.
 - **SEPA files collect money** from your customers' accounts when you upload them to the bank;
-  check mandates and amounts.
+  check mandates and amounts. BillCraft does not build them at present. A file made by an
+  earlier version carries an invented mandate: do not upload it.
 - **Nothing is e-mailed**: send invoices and reminders yourself.
 - **Drafts from the inbox** (contracts, timesheets, quotes) need your review before you issue them.
 - **Your company's country decides the rules.** An Austrian company is checked against the

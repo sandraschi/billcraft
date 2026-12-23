@@ -77,6 +77,7 @@
 	Scheme	Schema
 	Peppol id	Peppol-Id
 	SEPA debit	SEPA-Lastschrift
+	SEPA direct debit is not available: BillCraft has no stored mandates (mandate id and signature date) yet	SEPA-Lastschrift ist nicht verfügbar: BillCraft speichert noch keine Mandate (Mandatsreferenz und Unterschriftsdatum)
 	Send on Peppol	Über Peppol senden
 	Creditor	Gläubiger
 	Creditor id	Gläubiger-Id

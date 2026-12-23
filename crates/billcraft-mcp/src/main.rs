@@ -200,6 +200,8 @@ enum Commands {
     PeppolSend {
         id: String,
     },
+    /// Not available: SEPA direct debit needs stored mandates, which BillCraft
+    /// does not have yet. The command fails with that message and writes nothing.
     ExportSepa {
         invoice_ids: Vec<String>,
         #[arg(long, default_value = "Fleet Organization")]

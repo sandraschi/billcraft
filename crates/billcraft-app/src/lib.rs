@@ -180,10 +180,6 @@ pub struct BillCraftApp {
     buyer_ref: String,
     buyer_scheme: String,
     buyer_peppol: String,
-    sepa_name: String,
-    sepa_iban: String,
-    sepa_bic: String,
-    sepa_id: String,
     sub_id: String,
     sub_customer: String,
     sub_plan: String,
@@ -295,10 +291,6 @@ impl BillCraftApp {
             buyer_ref: String::new(),
             buyer_scheme: String::new(),
             buyer_peppol: String::new(),
-            sepa_name: "Northwind Traders".into(),
-            sepa_iban: "AT611904300234573201".into(),
-            sepa_bic: "BKAUATWW".into(),
-            sepa_id: "AT99ZZZ00000000001".into(),
             sub_id: String::new(),
             sub_customer: String::new(),
             sub_plan: String::new(),
@@ -739,22 +731,6 @@ impl BillCraftApp {
         };
         let xml = self.service.store().export_ebinterface(&id);
         self.show_export("ebInterface", xml);
-    }
-
-    fn export_sepa(&mut self) {
-        let Some(id) = self.selected_invoice.clone() else {
-            self.notice = tr("Select an invoice first.").into();
-            return;
-        };
-        let name = self.sepa_name.clone();
-        let iban = self.sepa_iban.clone();
-        let bic = self.sepa_bic.clone();
-        let creditor = self.sepa_id.clone();
-        let xml =
-            self.service
-                .store()
-                .export_sepa_direct_debit(&[id], &name, &iban, &bic, &creditor);
-        self.show_export("SEPA direct debit", xml);
     }
 
     fn paint_create(&mut self, ui: &mut egui::Ui) {
@@ -1221,21 +1197,15 @@ impl BillCraftApp {
             if ui.button("XRechnung").clicked() {
                 self.export_xrechnung();
             }
-            if ui.button(tr("SEPA debit")).clicked() {
-                self.export_sepa();
-            }
+            // Disabled until mandates are stored; the reason is shown on
+            // hover and in the line below.
+            ui.add_enabled(false, egui::Button::new(tr("SEPA debit")))
+                .on_disabled_hover_text(tr(SEPA_DIRECT_DEBIT_UNAVAILABLE));
             if ui.button(tr("Send on Peppol")).clicked() {
                 self.send_peppol();
             }
         });
-        ui.horizontal_wrapped(|ui| {
-            labeled(ui, tr("Creditor"), &mut self.sepa_name, 110.0);
-            labeled(ui, "IBAN", &mut self.sepa_iban, 150.0);
-        });
-        ui.horizontal_wrapped(|ui| {
-            labeled(ui, "BIC", &mut self.sepa_bic, 85.0);
-            labeled(ui, tr("Creditor id"), &mut self.sepa_id, 140.0);
-        });
+        ui.label(RichText::new(tr(SEPA_DIRECT_DEBIT_UNAVAILABLE)).small());
     }
 
     /// Supply date or period, customer kind, tax note, UID, gross prices,
@@ -1770,6 +1740,17 @@ mod tests {
             Ok(())
         } else {
             Err(format!("no German for: {missing:?}"))
+        }
+    }
+
+    /// The disabled SEPA button explains itself in German too. The text is a
+    /// constant, so the scan above does not see it.
+    #[test]
+    fn sepa_refusal_has_a_german_text() -> Result<(), String> {
+        if DE.has(SEPA_DIRECT_DEBIT_UNAVAILABLE) {
+            Ok(())
+        } else {
+            Err(format!("no German for: {SEPA_DIRECT_DEBIT_UNAVAILABLE}"))
         }
     }
 
