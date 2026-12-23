@@ -933,7 +933,7 @@ dependencies = [
 [[package]]
 name = "craft-ai-core"
 version = "0.1.0"
-source = "git+https://github.com/sandraschi/aicraft?rev=08beb39e9151482836f5273f493ea85bb57d1ef8#08beb39e9151482836f5273f493ea85bb57d1ef8"
+source = "git+https://github.com/sandraschi/aicraft?rev=fe0139000e197474d92d49e75eb0cacdd2c07d4e#fe0139000e197474d92d49e75eb0cacdd2c07d4e"
 dependencies = [
  "serde",
  "serde_json",
@@ -943,7 +943,7 @@ dependencies = [
 [[package]]
 name = "craft-ai-ui"
 version = "0.1.0"
-source = "git+https://github.com/sandraschi/aicraft?rev=08beb39e9151482836f5273f493ea85bb57d1ef8#08beb39e9151482836f5273f493ea85bb57d1ef8"
+source = "git+https://github.com/sandraschi/aicraft?rev=fe0139000e197474d92d49e75eb0cacdd2c07d4e#fe0139000e197474d92d49e75eb0cacdd2c07d4e"
 dependencies = [
  "chrono",
  "craft-ai-core",
@@ -953,8 +953,8 @@ dependencies = [
 
 [[package]]
 name = "craft-biz"
-version = "0.3.7"
-source = "git+https://github.com/sandraschi/craft-biz?tag=v0.3.7#f3f4ef2aa982e1c7259cd8c602ae01e6831e3439"
+version = "0.3.9"
+source = "git+https://github.com/sandraschi/craft-biz?tag=v0.3.9#bb55d93097519adb8d5cef592fde3c18931cdbdd"
 dependencies = [
  "chrono",
  "serde",
@@ -965,8 +965,8 @@ dependencies = [
 
 [[package]]
 name = "craft-biz-ui"
-version = "0.3.7"
-source = "git+https://github.com/sandraschi/craft-biz?tag=v0.3.7#f3f4ef2aa982e1c7259cd8c602ae01e6831e3439"
+version = "0.3.9"
+source = "git+https://github.com/sandraschi/craft-biz?tag=v0.3.9#bb55d93097519adb8d5cef592fde3c18931cdbdd"
 dependencies = [
  "craft-ai-ui",
  "craft-biz",
