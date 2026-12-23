@@ -1,4 +1,4 @@
-# BillCraft — Full Technical & LLM Reference
+# BillCraft - Full Technical & LLM Reference
 
 ## Architecture Overview
 

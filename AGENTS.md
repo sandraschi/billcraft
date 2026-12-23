@@ -1,4 +1,4 @@
-# BillCraft — AGENTS.md
+# BillCraft - AGENTS.md
 
 Local-first sovereign invoicing, subscription recurring billing, and European e-invoicing engine.
 

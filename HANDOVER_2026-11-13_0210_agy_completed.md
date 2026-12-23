@@ -5,7 +5,7 @@ status: completed
 tags: [billcraft, invoicing, ebinterface, sepa, craft-biz]
 ---
 
-# Handover — BillCraft
+# Handover - BillCraft
 
 ## What Was Done
 - Shipped full 4-crate pure Rust workspace (`billcraft-store`, `billcraft-core`, `billcraft-mcp`, `billcraft-app`).
