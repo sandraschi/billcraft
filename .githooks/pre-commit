@@ -1,0 +1,12 @@
+#!/bin/sh
+# >>> script contract
+# New .py and .ps1 scripts must keep the fleet's calling contract: --help changes nothing,
+# unknown options are errors. The check lives in the shared hook folder of this computer
+# (global core.hooksPath); without one, nothing happens here.
+shared=$(git config --global core.hooksPath 2>/dev/null)
+if [ -n "$shared" ] && [ -f "$shared/script-contract.sh" ]; then
+  sh "$shared/script-contract.sh"
+  [ $? -eq 1 ] && exit 1
+fi
+# <<< script contract
+exit 0
