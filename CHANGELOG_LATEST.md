@@ -1,10 +1,14 @@
-# BillCraft v0.3.0
+# BillCraft v0.3.1
 
-**Pre-release**, because the README has no Implemented / Partial / Planned feature matrix yet.
+## New in 0.3.1
 
-Changes since v0.2.0.
+- Fixed: the SEPA direct debit export is switched off. It wrote a bank file with invented mandate data. It returns once mandates can be stored.
+- Fixed: invoices and XML exports refuse an IBAN that fails its check digits.
+- Fixed: The programs start on a Windows without the Visual C++ runtime. Before, they needed `VCRUNTIME140.dll` and did not start on a fresh Windows.
+- Fixed: No black console window beside the app.
+- Shared window library updated to craft-biz v0.3.13: clickable groups in the side bar, warning and error text that is readable on every skin, and AI keys kept in the system credential store instead of a plain text file.
 
-## What is new
+## New in 0.3.0
 
 - Fixed: headings in the standalone window showed as empty boxes, because the window never loaded the shared fonts.
 - Fixed: the standalone window never painted its background, so light mode showed dark text on black.
@@ -22,11 +26,11 @@ Changes since v0.2.0.
 
 ## Downloads (Windows x64)
 
-- `billcraft-0.3.0-setup.exe`: installer for your user account, no admin rights needed.
+- `billcraft-0.3.1-setup.exe`: installer for your user account, no admin rights needed.
 - `billcraft-app.exe`: the desktop window.
 - `billcraft.exe`: command line and MCP server.
-- `billcraft-v0.3.0.mcpb`: extension for Claude Desktop.
-- `billcraft-0.3.0-windows-x64-portable.zip`: the same programs in one folder.
+- `billcraft-v0.3.1.mcpb`: extension for Claude Desktop.
+- `billcraft-0.3.1-windows-x64-portable.zip`: the same programs in one folder.
 - `SHA256SUMS.txt`: checksums.
 
 The files are not code-signed. If Windows SmartScreen warns, choose More info > Run anyway.

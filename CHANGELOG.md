@@ -5,8 +5,11 @@ All notable changes to `billcraft` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.3.1 - 2026-12-31
 
+- Fixed: The programs start on a Windows without the Visual C++ runtime. Before, they needed `VCRUNTIME140.dll` and did not start on a fresh Windows.
+- Fixed: No black console window beside the app.
+- Shared window library updated to craft-biz v0.3.13: clickable groups in the side bar, warning and error text that is readable on every skin, and AI keys kept in the system credential store instead of a plain text file.
 - Fixed: SEPA direct debit export (`pain.008`) is disabled. It built a bank file with an invented mandate id, the invoice date as the mandate signature date, a fixed sequence type, today as the collection date and `NOTPROVIDED` for a missing IBAN or BIC; uploading it would have been an unauthorised collection. `billcraft export-sepa` and `export_sepa_direct_debit` now fail with "SEPA direct debit is not available: BillCraft has no stored mandates (mandate id and signature date) yet" and write nothing; the button in the window is greyed out with the same text. It returns when mandates are stored.
 - Fixed: the HTML invoice, the ebInterface export and the XRechnung export refuse a seller IBAN that fails the ISO 13616 mod-97 check, and an XRechnung credit note refuses such a customer IBAN. A valid IBAN is written without spaces and in upper case in the XML exports.
 - README: feature matrix added; a "Screenshots" notice that had been pasted into the Quick Start commands is removed there (the notice at the top stays).
